@@ -1,0 +1,49 @@
+day,room_id,start,end,subject
+Mon,1,09:00,11:00,DBMS Lab
+Mon,1,14:00,16:00,OS Lab
+Mon,2,09:00,11:00,Java Lab
+Mon,3,09:00,10:00,Maths
+Mon,3,11:00,13:00,DSA
+Mon,4,10:00,12:00,Networks
+Mon,4,14:00,15:00,AI
+Mon,5,09:00,17:00,Library hours
+Tue,1,09:00,11:00,DBMS Lab
+Tue,1,14:00,16:00,OS Lab
+Tue,2,09:00,11:00,Java Lab
+Tue,3,09:00,10:00,Maths
+Tue,3,11:00,13:00,DSA
+Tue,4,10:00,12:00,Networks
+Tue,4,14:00,15:00,AI
+Tue,5,09:00,17:00,Library hours
+Wed,1,09:00,11:00,DBMS Lab
+Wed,1,14:00,16:00,OS Lab
+Wed,2,09:00,11:00,Java Lab
+Wed,3,09:00,10:00,Maths
+Wed,3,11:00,13:00,DSA
+Wed,4,10:00,12:00,Networks
+Wed,4,14:00,15:00,AI
+Wed,5,09:00,17:00,Library hours
+Thu,1,09:00,11:00,DBMS Lab
+Thu,1,14:00,16:00,OS Lab
+Thu,2,09:00,11:00,Java Lab
+Thu,3,09:00,10:00,Maths
+Thu,3,11:00,13:00,DSA
+Thu,4,10:00,12:00,Networks
+Thu,4,14:00,15:00,AI
+Thu,5,09:00,17:00,Library hours
+Fri,1,09:00,11:00,DBMS Lab
+Fri,1,14:00,16:00,OS Lab
+Fri,2,09:00,11:00,Java Lab
+Fri,3,09:00,10:00,Maths
+Fri,3,11:00,13:00,DSA
+Fri,4,10:00,12:00,Networks
+Fri,4,14:00,15:00,AI
+Fri,5,09:00,17:00,Library hours
+Sat,1,09:00,11:00,DBMS Lab
+Sat,1,14:00,16:00,OS Lab
+Sat,2,09:00,11:00,Java Lab
+Sat,3,09:00,10:00,Maths
+Sat,3,11:00,13:00,DSA
+Sat,4,10:00,12:00,Networks
+Sat,4,14:00,15:00,AI
+Sat,5,09:00,17:00,Library hours
