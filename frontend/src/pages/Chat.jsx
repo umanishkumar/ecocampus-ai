@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Send, ShieldCheck, Sparkles, Zap } from 'lucide-react'
 import { get, post } from '../api.js'
+import { MotionCard } from '../motion.jsx'
 
 const FALLBACK = [
   'Which room wasted the most today?',
@@ -11,9 +14,17 @@ const FALLBACK = [
 function ActionCard({ card, state, onAct }) {
   const done = state?.done
   return (
-    <div className="chat-action">
+    <motion.div
+      className="chat-action"
+      initial={{ opacity: 0, y: 6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.2 }}
+    >
       <div className="chat-action-head">
-        <strong>⚡ {card.room_name}: {card.device.toUpperCase()} {card.action}</strong>
+        <strong className="inline" style={{ gap: 6 }}>
+          <Zap size={14} style={{ color: 'var(--scenario)' }} />
+          {card.room_name}: {card.device.toUpperCase()} {card.action}
+        </strong>
         <span className={`badge ${
           done === 'approved' ? 'b-on' : done === 'refused' ? 'b-off' : done === 'rejected' ? 'b-grey' : 'b-replay'
         }`}>
@@ -29,7 +40,8 @@ function ActionCard({ card, state, onAct }) {
       {!done && (
         <div className="inline">
           <button className="btn ok" disabled={state?.busy} onClick={() => onAct(card.id, 'approve')}>
-            {state?.busy ? 'Checking…' : 'Approve & Queue'}
+            <ShieldCheck size={14} />
+            {state?.busy ? 'Checking safety…' : 'Approve and execute'}
           </button>
           <button className="btn no" disabled={state?.busy} onClick={() => onAct(card.id, 'reject')}>
             Reject
@@ -41,7 +53,7 @@ function ActionCard({ card, state, onAct }) {
           {state.msg}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 }
 
@@ -49,7 +61,7 @@ export default function Chat() {
   const [msgs, setMsgs] = useState([
     {
       who: 'bot',
-      text: 'Hi! Ask about power use, alerts, advice, savings, timetable, weather, or what-if scenarios. When there is a pending recommendation, you can approve it safely right from chat.',
+      text: 'Hi! Ask about live power use, alerts, advice, savings, timetable, weather, or what-if scenarios. When there is a pending recommendation, you can approve it safely right from chat.',
     },
   ])
   const [chips, setChips] = useState(FALLBACK)
@@ -60,7 +72,7 @@ export default function Chat() {
   const end = useRef(null)
 
   useEffect(() => { get('/chat/suggestions').then(setChips).catch(() => {}) }, [])
-  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }) }, [msgs])
+  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }) }, [msgs, busy])
 
   const send = async (m) => {
     if (!m.trim() || busy) return
@@ -112,27 +124,52 @@ export default function Chat() {
 
   return (
     <>
-      <h2>Chat assistant</h2>
-      <div className="card">
+      <div className="page-head">
+        <div>
+          <div className="micro-label">Local AI + Deterministic Fallback</div>
+          <h2>
+            <span>Ask Campus Bot</span>
+            <span className="badge b-ai"><Sparkles size={12} /> campus-bot</span>
+          </h2>
+        </div>
+      </div>
+
+      <MotionCard>
         <div className="chat">
-          {msgs.map((m, i) => (
-            <div key={i} className={`msg ${m.who}`}>
-              <div>{m.text}</div>
-              {m.action_cards?.map((card) => (
-                <ActionCard
-                  key={`${i}-${card.id}`}
-                  card={card}
-                  state={cardState[card.id]}
-                  onAct={handleCardAction}
-                />
-              ))}
-              {m.source && (
-                <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
-                  {m.source === 'ollama' ? 'campus-bot (Ollama)' : 'offline template'}
-                </div>
-              )}
+          <AnimatePresence initial={false}>
+            {msgs.map((m, i) => (
+              <motion.div
+                key={i}
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.18 }}
+                className={`msg ${m.who}`}
+              >
+                <div>{m.text}</div>
+                {m.action_cards?.map((card) => (
+                  <ActionCard
+                    key={`${i}-${card.id}`}
+                    card={card}
+                    state={cardState[card.id]}
+                    onAct={handleCardAction}
+                  />
+                ))}
+                {m.source && (
+                  <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
+                    {m.source === 'ollama' ? 'campus-bot (Ollama)' : 'offline template'}
+                  </div>
+                )}
+              </motion.div>
+            ))}
+          </AnimatePresence>
+          {busy && (
+            <div className="msg bot inline" style={{ gap: 8 }}>
+              <Sparkles size={13} style={{ color: 'var(--ai-ink)' }} />
+              <div className="typing-dots" aria-label="Thinking">
+                <span /><span /><span />
+              </div>
             </div>
-          ))}
+          )}
           <div ref={end} />
         </div>
         <div className="chips">
@@ -140,9 +177,12 @@ export default function Chat() {
         </div>
         <form className="inline chat-form" onSubmit={(e) => { e.preventDefault(); send(text) }}>
           <input type="text" style={{ flex: 1 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask a question or request top recommendation…" />
-          <button className="btn go" type="submit" disabled={busy}>{busy ? 'Thinking…' : 'Send'}</button>
+          <button className="btn go" type="submit" disabled={busy}>
+            <Send size={14} />
+            {busy ? 'Thinking…' : 'Send'}
+          </button>
         </form>
-      </div>
+      </MotionCard>
     </>
   )
 }

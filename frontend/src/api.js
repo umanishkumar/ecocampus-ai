@@ -54,9 +54,9 @@ export function usePoll(path, ms = 3000) {
   return { data, error, reload: () => setTick((t) => t + 1) }
 }
 
-// One color per meaning, used on every chart.
+// One color per meaning, harmonized with Kestrel mineral/botanical palette.
 export const COLORS = {
-  baseline: '#64748b', // grey-blue
-  scenario: '#f59e0b', // amber
-  savings: '#16a34a', // green
+  baseline: '#6e786c', // muted olive-slate
+  scenario: '#c7822b', // warm ochre
+  savings: '#3e7b58', // botanical sage-emerald
 }

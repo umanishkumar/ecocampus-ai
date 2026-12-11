@@ -5,9 +5,6 @@ const factory = createPlotlyComponent.default ?? createPlotlyComponent
 const Plot = factory(Plotly.default ?? Plotly)
 
 export default function Chart({ data, layout = {}, height = 340 }) {
-  const dark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
-  const ink = dark ? '#e5e7eb' : '#0f172a'
-  const grid = dark ? '#243049' : '#e2e8f0'
   const { xaxis = {}, yaxis = {}, ...rest } = layout
 
   return (
@@ -20,9 +17,9 @@ export default function Chart({ data, layout = {}, height = 340 }) {
         legend: { orientation: 'h', y: 1.15 },
         paper_bgcolor: 'rgba(0,0,0,0)',
         plot_bgcolor: 'rgba(0,0,0,0)',
-        font: { color: ink, size: 12 },
-        xaxis: { gridcolor: grid, zerolinecolor: grid, ...xaxis },
-        yaxis: { gridcolor: grid, zerolinecolor: grid, ...yaxis },
+        font: { color: '#171917', size: 12, family: 'Inter, system-ui, Segoe UI, sans-serif' },
+        xaxis: { gridcolor: '#e6e8e2', zerolinecolor: '#d9ddd5', ...xaxis },
+        yaxis: { gridcolor: '#e6e8e2', zerolinecolor: '#d9ddd5', ...yaxis },
         ...rest,
       }}
       config={{ displaylogo: false, responsive: true }}

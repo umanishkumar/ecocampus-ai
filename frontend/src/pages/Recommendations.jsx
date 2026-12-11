@@ -53,8 +53,8 @@ export default function Recommendations() {
         />
       ) : (
         <div className="grid">
-          {pending.map((r) => (
-            <div className="card" key={r.id}>
+          {pending.map((r, idx) => (
+            <div className={`card ${idx === 0 ? 'sand' : ''}`} key={r.id}>
               <h3>{r.room_name}: {r.device.toUpperCase()} {r.action}</h3>
               {r.tags && r.tags.length > 0 && (
                 <div className="inline" style={{ marginBottom: 6 }}>
@@ -66,7 +66,7 @@ export default function Recommendations() {
               <div className="row"><span>CO₂</span><b>{r.co2} kg CO₂</b></div>
               <p className="muted" style={{ fontSize: 13 }}>{r.reason}</p>
               <div className="inline">
-                <button className="btn ok" disabled={busy === r.id} onClick={() => act(r.id, 'approve')}>Approve</button>
+                <button className="btn ok" disabled={busy === r.id} onClick={() => act(r.id, 'approve')}>Approve and execute</button>
                 <button className="btn no" disabled={busy === r.id} onClick={() => act(r.id, 'reject')}>Reject</button>
               </div>
               {msg[r.id] && <div className={msg[r.id].ok ? 'muted' : 'err'}>{msg[r.id].text}</div>}

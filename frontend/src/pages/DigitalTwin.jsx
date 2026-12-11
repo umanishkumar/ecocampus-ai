@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
+import { Fan, Lightbulb, ShieldCheck, Snowflake, Sparkles, Sun, Zap } from 'lucide-react'
 import { COLORS, post, usePoll } from '../api.js'
 import { ErrorBanner, Loading } from '../Feedback.jsx'
+import { MotionCard, useAnimatedNumber } from '../motion.jsx'
 
 const NORTH_IDS = [1, 2]
 const SOUTH_IDS = [3, 4, 5]
@@ -46,13 +49,6 @@ export default function DigitalTwin() {
     })
   }, [selectedId, selectedRoom?.has_data])
 
-  if (error) return <ErrorBanner title="Failed to load digital twin" message={error} onRetry={reload} />
-  if (!rooms) return <Loading text="Loading campus floor twin…" />
-
-  const byId = Object.fromEntries(rooms.map((r) => [r.room_id, r]))
-  const alertRooms = new Set((alerts || []).map((a) => a.room_id))
-  const totalKw = rooms.reduce((s, r) => s + (r.kw_now || 0), 0)
-
   const rates = insights?.rates || {
     device_kw: { light: 0.06, fan: 0.075, ac: 1.5 },
     tariff_rs_per_kwh: 8.0,
@@ -70,6 +66,17 @@ export default function DigitalTwin() {
   const simSavedKwh = deltaKw * simHours
   const simSavedRs = simSavedKwh * rates.tariff_rs_per_kwh
   const simSavedCo2 = simSavedKwh * rates.co2_kg_per_kwh
+
+  const animDeltaKw = useAnimatedNumber(deltaKw, 400)
+  const animSavedRs = useAnimatedNumber(simSavedRs, 450)
+  const totalKw = (rooms || []).reduce((s, r) => s + (r.kw_now || 0), 0)
+  const animTotalKw = useAnimatedNumber(totalKw, 500)
+
+  if (error) return <ErrorBanner title="Failed to load digital twin" message={error} onRetry={reload} />
+  if (!rooms) return <Loading text="Loading campus floor twin…" />
+
+  const byId = Object.fromEntries(rooms.map((r) => [r.room_id, r]))
+  const alertRooms = new Set((alerts || []).map((a) => a.room_id))
 
   const runPolicy = async () => {
     setPolicyBusy(true)
@@ -92,15 +99,21 @@ export default function DigitalTwin() {
     const isTargeted = policyRes && matchesTarget(r, target)
 
     return (
-      <button
+      <motion.button
         key={rid}
         type="button"
+        whileHover={{ y: -2 }}
+        whileTap={{ scale: 0.99 }}
+        transition={{ duration: 0.14 }}
         onClick={() => setSelectedId(rid)}
         className={`twin-room ${st.cls}${isSelected ? ' selected' : ''}${isTargeted ? ' targeted' : ''}`}
       >
         <div className="row" style={{ marginBottom: 4 }}>
           <strong>{r.name}</strong>
-          <span className={`badge ${st.badge}`}>{st.label}</span>
+          <span className={`badge ${st.badge}`}>
+            <span className={`dot ${alertRooms.has(rid) ? 'pulse' : ''}`} />
+            {st.label}
+          </span>
         </div>
         <div className="muted" style={{ fontSize: 12, marginBottom: 6, textAlign: 'left' }}>
           {r.schedule?.note || r.type}
@@ -111,56 +124,63 @@ export default function DigitalTwin() {
               <span>{r.temperature.toFixed(1)} °C</span>
               <b>{r.kw_now.toFixed(2)} kW</b>
             </div>
-            <div className="inline" style={{ marginTop: 6, gap: 4 }}>
-              {['light', 'fan', 'ac'].map((d) => {
-                const on = r[`${d}_on`]
-                return (
-                  <span key={d} className={`twin-dev ${on ? 'on' : ''}`}>
-                    {d.toUpperCase()} {on ? 'ON' : 'off'}
-                  </span>
-                )
-              })}
+            <div className="inline" style={{ marginTop: 8, gap: 5 }}>
+              <span className={`twin-dev inline ${r.light_on ? 'on' : ''}`} style={{ gap: 4 }}>
+                <Lightbulb size={11} /> {r.light_on ? 'ON' : 'off'}
+              </span>
+              <span className={`twin-dev inline ${r.fan_on ? 'on' : ''}`} style={{ gap: 4 }}>
+                <Fan size={11} className={r.fan_on ? 'fan-spin-ui' : ''} /> {r.fan_on ? 'ON' : 'off'}
+              </span>
+              <span className={`twin-dev inline ${r.ac_on ? 'on' : ''}`} style={{ gap: 4 }}>
+                <Snowflake size={11} /> {r.ac_on ? 'ON' : 'off'}
+              </span>
             </div>
           </>
         ) : (
           <div className="muted" style={{ fontSize: 12, textAlign: 'left' }}>Waiting for reading…</div>
         )}
-      </button>
+      </motion.button>
     )
   }
 
   return (
     <>
-      <div className="inline" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-        <h2 style={{ margin: 0 }}>
-          Digital twin · D-Block floor view
-          <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}> · live {totalKw.toFixed(2)} kW</span>
-        </h2>
+      <div className="page-head">
+        <div>
+          <div className="micro-label">Interactive Spatial Twin · D-Block</div>
+          <h2>
+            <span>Digital twin</span>
+            <span className="badge b-live"><Zap size={12} /> {animTotalKw.toFixed(2)} kW live</span>
+          </h2>
+        </div>
         <div className="inline" style={{ fontSize: 12 }}>
-          <span className="badge b-on">Occupied</span>
-          <span className="badge b-off">Wastage alert</span>
+          <span className="badge b-on"><span className="dot" /> Occupied</span>
+          <span className="badge b-off"><span className="dot" /> Wastage alert</span>
           <span className="badge b-grey">Empty / No data</span>
         </div>
       </div>
 
-      <div className="card twin-floor" style={{ marginBottom: 14 }}>
-        <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>NORTH WING · LABS</div>
+      <MotionCard className="card twin-floor" style={{ marginBottom: 14 }}>
+        <div className="micro-label" style={{ marginBottom: 4 }}>North Wing · Laboratories</div>
         <div className="twin-wing twin-north">{NORTH_IDS.map(renderTile)}</div>
 
         <div className="twin-corridor">
-          <span>D-BLOCK MAIN CORRIDOR</span>
-          <span className="muted">
-            {insights ? `Outside ${insights.weather.outside_c.toFixed(1)} °C (Simulated) · ` : ''}
-            Click any room to inspect or test device what-if
+          <span className="inline" style={{ gap: 6 }}>
+            <Zap size={13} style={{ color: 'var(--olive)' }} />
+            D-BLOCK MAIN CORRIDOR BUS
+          </span>
+          <span className="muted inline" style={{ gap: 6 }}>
+            {insights && <><Sun size={13} /> Outside {insights.weather.outside_c.toFixed(1)} °C (Simulated) ·</>}
+            Click any room to simulate device shutoff
           </span>
         </div>
 
-        <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>SOUTH WING · CLASSROOMS &amp; LIBRARY</div>
+        <div className="micro-label" style={{ marginBottom: 4 }}>South Wing · Classrooms &amp; Library</div>
         <div className="twin-wing twin-south">{SOUTH_IDS.map(renderTile)}</div>
-      </div>
+      </MotionCard>
 
       <div className="split-grid">
-        <div className="card">
+        <MotionCard delay={0.05}>
           <h3>
             <span>Room simulator: {selectedRoom?.name}</span>
             <span className="badge b-replay">Simulated What-If</span>
@@ -192,28 +212,29 @@ export default function DigitalTwin() {
               </div>
               <div className="compare-grid">
                 <div className="compare-box">
-                  <div className="muted" style={{ fontSize: 12 }}>POWER REDUCTION</div>
-                  <div className="stat" style={{ fontSize: 22 }}>{deltaKw.toFixed(2)} <small>kW</small></div>
+                  <div className="micro-label">POWER REDUCTION</div>
+                  <div className="stat" style={{ fontSize: 22 }}>{animDeltaKw.toFixed(2)} <small>kW</small></div>
                 </div>
                 <div className="compare-box after">
-                  <div className="muted" style={{ fontSize: 12 }}>PROJECTED SAVING ({simHours}h)</div>
-                  <div className="stat" style={{ fontSize: 22, color: COLORS.savings }}>₹ {simSavedRs.toFixed(1)}</div>
+                  <div className="micro-label">PROJECTED SAVING ({simHours}h)</div>
+                  <div className="stat" style={{ fontSize: 22, color: COLORS.savings }}>₹ {animSavedRs.toFixed(1)}</div>
                   <div className="muted" style={{ fontSize: 12 }}>
                     {simSavedKwh.toFixed(2)} kWh · {simSavedCo2.toFixed(2)} kg CO₂
                   </div>
                 </div>
               </div>
-              <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
-                Virtual preview only — real devices only switch off when an admin clicks Approve on Recommendations.
-              </p>
+              <div className="ai-note" style={{ marginTop: 12 }}>
+                <ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>Virtual preview only — real devices switch off only when an admin clicks Approve on Approvals.</span>
+              </div>
             </>
           )}
-        </div>
+        </MotionCard>
 
-        <div className="card">
+        <MotionCard delay={0.1}>
           <h3>
             <span>Floor policy what-if</span>
-            <span className="badge b-grey">Server /whatif</span>
+            <span className="badge b-ai"><Sparkles size={11} /> Server /whatif</span>
           </h3>
           <div className="inline" style={{ marginBottom: 12 }}>
             <span>Switch off</span>
@@ -233,17 +254,17 @@ export default function DigitalTwin() {
           {policyErr && <p className="err">{policyErr}</p>}
           {!policyRes ? (
             <p className="muted" style={{ fontSize: 14 }}>
-              Click <b>Simulate floor</b> to highlight affected rooms on the map and compare daily baseline vs. policy energy use.
+              Click <b>Simulate floor</b> to highlight affected rooms on the floor map and compare daily baseline vs. policy energy use.
             </p>
           ) : (
             <div className="compare-grid">
               <div className="compare-box">
-                <div className="muted" style={{ fontSize: 12 }}>BASELINE / DAY</div>
+                <div className="micro-label">BASELINE / DAY</div>
                 <div className="stat" style={{ fontSize: 22 }}>{policyRes.baseline.kwh} <small>kWh</small></div>
                 <div className="muted" style={{ fontSize: 13 }}>₹ {policyRes.baseline.rupees} · {policyRes.baseline.co2} kg CO₂</div>
               </div>
               <div className="compare-box after">
-                <div className="muted" style={{ fontSize: 12 }}>AFTER POLICY ({offHour}:00)</div>
+                <div className="micro-label">AFTER POLICY ({offHour}:00)</div>
                 <div className="stat" style={{ fontSize: 22, color: COLORS.savings }}>
                   {(policyRes.baseline.kwh - policyRes.new.kwh).toFixed(1)} <small>kWh saved</small>
                 </div>
@@ -253,7 +274,7 @@ export default function DigitalTwin() {
               </div>
             </div>
           )}
-        </div>
+        </MotionCard>
       </div>
     </>
   )
