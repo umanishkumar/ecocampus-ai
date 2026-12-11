@@ -23,6 +23,55 @@ def _minutes(hhmm):
     return int(h) * 60 + int(m)
 
 
+def today_classes(room_id: int | None = None) -> list[dict]:
+    """Return today's timetable rows (optionally filtered by room_id) with live status."""
+    t = now()
+    cur = t.hour * 60 + t.minute
+    day = t.strftime("%a")
+    rows = [
+        r for r in _rows("timetable.csv")
+        if r["day"] == day and (room_id is None or int(r["room_id"]) == room_id)
+    ]
+    rows.sort(key=lambda r: (r["start"], int(r["room_id"])))
+    out = []
+    for r in rows:
+        start, end = _minutes(r["start"]), _minutes(r["end"])
+        if start <= cur < end:
+            status = "running"
+        elif start - SOON_MINUTES <= cur < start:
+            status = "starting_soon"
+        elif cur < start:
+            status = "upcoming"
+        else:
+            status = "ended"
+        out.append({
+            "room_id": int(r["room_id"]),
+            "day": r["day"],
+            "start": r["start"],
+            "end": r["end"],
+            "subject": r["subject"],
+            "status": status,
+        })
+    return out
+
+
+def after_class_info(room_id: int, window_minutes: int = 120) -> dict | None:
+    """If no class is running/starting soon and one ended recently, return details."""
+    t = now()
+    cur = t.hour * 60 + t.minute
+    classes = today_classes(room_id)
+    if any(c["status"] in ("running", "starting_soon") for c in classes):
+        return None
+    ended = [c for c in classes if c["status"] == "ended"]
+    if not ended:
+        return None
+    last = max(ended, key=lambda c: _minutes(c["end"]))
+    mins_ago = cur - _minutes(last["end"])
+    if 0 <= mins_ago <= window_minutes:
+        return {"subject": last["subject"], "end": last["end"], "minutes_ago": mins_ago}
+    return None
+
+
 def room_schedule(room_id):
     """-> (busy, free_hours, note). busy = class running or starting soon."""
     t = now()
@@ -36,6 +85,9 @@ def room_schedule(room_id):
             return True, 0.0, f"{r['subject']} {r['start']}-{r['end']}"
         if start > cur:
             return False, round((start - cur) / 60, 2), f"next class {r['subject']} at {r['start']}"
+    recent = after_class_info(room_id)
+    if recent:
+        return False, 24.0, f"{recent['subject']} ended at {recent['end']}"
     return False, 24.0, "no more classes today"
 
 

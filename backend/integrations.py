@@ -1,9 +1,12 @@
 """
-The five functions you import from teammates - with FAKE fallbacks.
+The five functions you import from teammates - with validation and FAKE fallbacks.
 
 How it works: this file tries to import the real function. If the teammate's
 file is not there yet (or crashes on import) it uses the fake one below, so you
-never wait. Open GET /integrations to see which are real and which are fake.
+never wait. At runtime, every teammate output is validated against docs/CONTRACT.md;
+if a teammate function crashes or returns an invalid shape, the error is recorded
+and the fake fallback runs so the server never breaks.
+Open GET /integrations to see which are real and which are fake.
 
 Teammates must create:
     ml/api.py      -> forecast, detect_wastage, recommend        (Person 3)
@@ -11,14 +14,16 @@ Teammates must create:
 Return shapes are in docs/CONTRACT.md.
 """
 import importlib
+import math
 import pathlib
 import sys
 from datetime import datetime, timedelta
 
-from config import CO2_KG_PER_KWH, DEVICE_KW, ROOMS, TARIFF_RS_PER_KWH
+from config import CO2_KG_PER_KWH, DEVICE_KW, DEVICES, ROOMS, TARIFF_RS_PER_KWH
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 # ---------------------------------------------------------------- fakes
@@ -93,27 +98,157 @@ def _fake_what_if(scenario: dict):
     return {"baseline": pack(base), "new": pack(new), "rooms": n, "scenario": scenario}
 
 
-# ---------------------------------------------------------------- loader
-def _load(module: str, name: str, fake):
+# ---------------------------------------------------------------- validators
+def _num(val, name="value") -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be numeric, got bool")
+    f = float(val)
+    if not math.isfinite(f) or f < 0:
+        raise ValueError(f"{name} must be finite and >= 0, got {val!r}")
+    return f
+
+
+def _val_forecast(res, _building: str, hours: int):
+    if not isinstance(res, (list, tuple)) or len(res) < hours:
+        raise ValueError(f"forecast must return at least {hours} numbers, got {type(res).__name__}")
+    return [round(_num(v, f"forecast[{i}]"), 2) for i, v in enumerate(res[:hours])]
+
+
+def _val_detect_wastage(res, _readings: list):
+    if not isinstance(res, (list, tuple)):
+        raise ValueError(f"detect_wastage must return a list, got {type(res).__name__}")
+    out = []
+    for i, a in enumerate(res):
+        if not isinstance(a, dict):
+            raise ValueError(f"alert[{i}] must be a dict")
+        rid = a.get("room_id")
+        if isinstance(rid, bool):
+            raise ValueError(f"alert[{i}].room_id must be int")
+        rid = int(rid)
+        if rid not in ROOMS:
+            raise ValueError(f"alert[{i}].room_id {rid} not in ROOMS")
+        dev = a.get("device")
+        if dev not in DEVICES:
+            raise ValueError(f"alert[{i}].device {dev!r} not in DEVICES")
+        msg = str(a.get("message") or "").strip()
+        if not msg:
+            raise ValueError(f"alert[{i}].message is required")
+        out.append({
+            "room_id": rid,
+            "device": dev,
+            "type": str(a.get("type") or "wastage"),
+            "message": msg,
+        })
+    return out
+
+
+def _val_recommend(res, _alert: dict):
+    if not isinstance(res, dict):
+        raise ValueError(f"recommend must return a dict, got {type(res).__name__}")
+    action = res.get("action")
+    if action not in ("on", "off"):
+        raise ValueError(f"recommend.action must be 'on' or 'off', got {action!r}")
+    reason = str(res.get("reason") or "").strip()
+    if not reason:
+        raise ValueError("recommend.reason must be non-empty")
+    return {
+        "action": action,
+        "kwh": round(_num(res.get("kwh"), "kwh"), 3),
+        "rupees": round(_num(res.get("rupees"), "rupees"), 2),
+        "co2": round(_num(res.get("co2"), "co2"), 3),
+        "reason": reason,
+    }
+
+
+def _val_room_power(res, _reading: dict):
+    return round(_num(res, "room_power"), 3)
+
+
+def _val_what_if(res, scenario: dict):
+    if not isinstance(res, dict):
+        raise ValueError(f"what_if must return a dict, got {type(res).__name__}")
+    out = dict(res)
+    for key in ("baseline", "new"):
+        block = res.get(key)
+        if not isinstance(block, dict):
+            raise ValueError(f"what_if.{key} must be a dict")
+        out[key] = {
+            "kwh": round(_num(block.get("kwh"), f"{key}.kwh"), 2),
+            "rupees": round(_num(block.get("rupees"), f"{key}.rupees"), 2),
+            "co2": round(_num(block.get("co2"), f"{key}.co2"), 2),
+        }
+    out.setdefault("scenario", scenario)
+    return out
+
+
+# ---------------------------------------------------------------- loader + safe wrapper
+STATUS = {}
+DETAILS = {}
+
+
+def _copy_args(args):
+    copied = []
+    for a in args:
+        if isinstance(a, dict):
+            copied.append(dict(a))
+        elif isinstance(a, list):
+            copied.append([dict(x) if isinstance(x, dict) else x for x in a])
+        else:
+            copied.append(a)
+    return copied
+
+
+def _load(label: str, module: str, name: str, fake, validator):
     try:
-        fn = getattr(importlib.import_module(module), name)
-        return fn, "real"
+        mod = importlib.import_module(module)
+        fn = getattr(mod, name)
+        if not callable(fn):
+            raise TypeError(f"{module}.{name} is not callable")
     except Exception as e:  # missing file, missing function, crash on import
-        if not isinstance(e, (ModuleNotFoundError, AttributeError)):
-            print(f"[integrations] {module}.{name} failed to import ({e!r}); using fake")
+        err = None if isinstance(e, (ModuleNotFoundError, AttributeError)) else repr(e)
+        if err:
+            print(f"[integrations] {module}.{name} failed to import ({err}); using fake")
+        DETAILS[label] = {"status": "fake", "last_error": err, "fallbacks": 0}
         return fake, "fake"
 
+    DETAILS[label] = {"status": "real", "last_error": None, "fallbacks": 0}
 
-forecast, _s1 = _load("ml.api", "forecast", _fake_forecast)
-detect_wastage, _s2 = _load("ml.api", "detect_wastage", _fake_detect_wastage)
-recommend, _s3 = _load("ml.api", "recommend", _fake_recommend)
-room_power, _s4 = _load("energy.api", "room_power", _fake_room_power)
-what_if, _s5 = _load("energy.api", "what_if", _fake_what_if)
+    def safe_fn(*args, **kwargs):
+        try:
+            res = fn(*_copy_args(args), **kwargs)
+            return validator(res, *args)
+        except Exception as e:
+            DETAILS[label]["last_error"] = repr(e)
+            DETAILS[label]["fallbacks"] += 1
+            print(f"[integrations] {module}.{name} runtime/output error ({e!r}); using fake")
+            return fake(*args, **kwargs)
 
-STATUS = {
-    "forecast (Person 3)": _s1,
-    "detect_wastage (Person 3)": _s2,
-    "recommend (Person 3)": _s3,
-    "room_power (Person 4)": _s4,
-    "what_if (Person 4)": _s5,
-}
+    return safe_fn, "real"
+
+
+def reload():
+    """Reload teammate modules (ml.api, energy.api) and refresh bindings."""
+    global forecast, detect_wastage, recommend, room_power, what_if
+    for mod_name in ("ml.api", "ml", "energy.api", "energy"):
+        if mod_name in sys.modules:
+            try:
+                importlib.reload(sys.modules[mod_name])
+            except Exception:
+                pass
+    forecast, s1 = _load("forecast (Person 3)", "ml.api", "forecast", _fake_forecast, _val_forecast)
+    detect_wastage, s2 = _load("detect_wastage (Person 3)", "ml.api", "detect_wastage", _fake_detect_wastage, _val_detect_wastage)
+    recommend, s3 = _load("recommend (Person 3)", "ml.api", "recommend", _fake_recommend, _val_recommend)
+    room_power, s4 = _load("room_power (Person 4)", "energy.api", "room_power", _fake_room_power, _val_room_power)
+    what_if, s5 = _load("what_if (Person 4)", "energy.api", "what_if", _fake_what_if, _val_what_if)
+    STATUS.clear()
+    STATUS.update({
+        "forecast (Person 3)": s1,
+        "detect_wastage (Person 3)": s2,
+        "recommend (Person 3)": s3,
+        "room_power (Person 4)": s4,
+        "what_if (Person 4)": s5,
+    })
+    return STATUS
+
+
+reload()

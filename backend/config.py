@@ -17,6 +17,8 @@ TARIFF_RS_PER_KWH = 8.0      # Rs per kWh
 CO2_KG_PER_KWH = 0.82        # kg CO2 per kWh (India grid average, approximate)
 
 LIVE_TIMEOUT_SECONDS = 30    # no reading/poll for this long -> Packet Tracer "offline"
+MAX_READING_AGE_SECONDS = 30 # refuse approval/delivery if latest reading is older than this
+COMMAND_TTL_SECONDS = 60     # expire queued commands if not collected within this many seconds
 
 # Replay: how many data steps (1 step = 1 hour of history data) play per real second at 1x
 REPLAY_STEPS_PER_SECOND = 1.0

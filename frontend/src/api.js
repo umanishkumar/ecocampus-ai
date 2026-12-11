@@ -20,10 +20,12 @@ export async function post(path, body = {}) {
     })
   let r = await send()
   if (r.status === 401) {
+    sessionStorage.removeItem('adminKey')
     const key = window.prompt('Admin key')
     if (key) {
       sessionStorage.setItem('adminKey', key)
       r = await send()
+      if (r.status === 401) sessionStorage.removeItem('adminKey')
     }
   }
   const data = await r.json().catch(() => ({}))

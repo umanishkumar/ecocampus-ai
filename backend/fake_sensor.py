@@ -5,9 +5,10 @@ Packet Tracer.
 
     python fake_sensor.py                  # 5 rooms, story in Lab 2 (room 2), repeats
     python fake_sensor.py --no-repeat      # story only once
-    python fake_sensor.py --server http://localhost:8000 --interval 2
+    python fake_sensor.py --server http://localhost:8000 --interval 2 --key my-device-key
 """
 import argparse
+import os
 import random
 import time
 
@@ -17,8 +18,10 @@ p = argparse.ArgumentParser()
 p.add_argument("--server", default="http://localhost:8000")
 p.add_argument("--interval", type=float, default=2.0)
 p.add_argument("--no-repeat", action="store_true")
+p.add_argument("--key", default=os.environ.get("DEVICE_KEY", ""), help="Device key (X-Device-Key)")
 args = p.parse_args()
 
+HEADERS = {"X-Device-Key": args.key} if args.key else {}
 ROOM_IDS = [1, 2, 3, 4, 5]
 STORY_ROOM = 2
 state = {
@@ -56,17 +59,31 @@ while True:
         s["temp"] += random.uniform(-0.2, 0.2) + (0.1 if s["ac_on"] is False else -0.05)
         s["temp"] = max(22.0, min(33.0, s["temp"]))
         try:
-            requests.post(f"{args.server}/reading", json={
-                "room_id": rid, "temperature": round(s["temp"], 1), "motion": s["motion"],
-                "light_on": s["light_on"], "fan_on": s["fan_on"], "ac_on": s["ac_on"],
-            }, timeout=3)
+            res = requests.post(
+                f"{args.server}/reading",
+                headers=HEADERS,
+                json={
+                    "room_id": rid, "temperature": round(s["temp"], 1), "motion": s["motion"],
+                    "light_on": s["light_on"], "fan_on": s["fan_on"], "ac_on": s["ac_on"],
+                },
+                timeout=3,
+            )
+            if res.status_code == 401:
+                print("auth failed on /reading (pass --key or set DEVICE_KEY)")
+                break
+            res.raise_for_status()
         except requests.RequestException as e:
             print("server not reachable:", e.__class__.__name__)
             break
 
         # act like the board: ask for waiting commands and obey them
         try:
-            cmd = requests.get(f"{args.server}/command/next", params={"room": rid}, timeout=3).json().get("command")
+            poll = requests.get(f"{args.server}/command/next", params={"room": rid}, headers=HEADERS, timeout=3)
+            if poll.status_code == 401:
+                print("auth failed on /command/next (pass --key or set DEVICE_KEY)")
+                break
+            poll.raise_for_status()
+            cmd = poll.json().get("command")
         except requests.RequestException:
             cmd = None
         if cmd:

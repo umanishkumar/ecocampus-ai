@@ -124,3 +124,18 @@ def test_llm_rejects_invented_and_echoed_numbers(monkeypatch):
 
     monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: FakeResp("Lab 2 is 27.5 C and saves 24.0 Rs."))
     assert llm.ask("How is Lab 2?", facts) == "Lab 2 is 27.5 C and saves 24.0 Rs."
+
+
+def test_chat_action_cards_and_approve():
+    _seed_campus()
+    res = c.post("/chat", json={"message": "What is the top recommendation?", "session_id": "card-test"}).json()
+    cards = res["action_cards"]
+    assert len(cards) == 1
+    assert cards[0]["room_id"] == 2 and cards[0]["device"] == "ac" and cards[0]["action"] == "off"
+
+    ap = c.post("/approve", json={"recommendation_id": cards[0]["id"], "approved_by": "chat-admin"})
+    assert ap.status_code == 200 and ap.json()["status"] == "queued"
+
+    # Once approved, no pending action_card remains
+    res2 = c.post("/chat", json={"message": "What is the top recommendation?", "session_id": "card-test"}).json()
+    assert res2["action_cards"] == []

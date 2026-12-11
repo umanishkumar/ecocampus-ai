@@ -6,8 +6,13 @@ Share this file with the whole team on day one. Do not change it without telling
 `room_id` is an integer 1-5: 1 Lab 1, 2 Lab 2, 3 Classroom 1, 4 Classroom 2, 5 Library.
 (Edit `backend/config.py` to change names or add rooms.)
 
+## Authentication (optional env keys)
+- **Device endpoints** (`POST /reading`, `GET /command/next`): when `DEVICE_KEY` is set on the server, boards must send header `X-Device-Key: <DEVICE_KEY>` (missing/wrong key returns `401`). In push mode, the server sends the same `X-Device-Key` header to `push_url`.
+- **Admin endpoints** (`POST /approve`, `POST /reject`, `GET/POST /settings`, `POST /replay/control`, `POST /admin/reset`): when `ADMIN_KEY` is set on the server, callers must send header `X-Admin-Key: <ADMIN_KEY>` (`401` if missing/wrong).
+
 ## Person 1 → server: reading (every 2-5 seconds, per room)
 `POST http://<server-ip>:8000/reading`
+Header (if `DEVICE_KEY` is enabled): `X-Device-Key: <DEVICE_KEY>`
 ```json
 {"room_id": 2, "timestamp": "2026-03-02T10:15:00", "temperature": 27.5,
  "motion": false, "light_on": true, "fan_on": false, "ac_on": true}
@@ -19,10 +24,16 @@ Share this file with the whole team on day one. Do not change it without telling
 
 Delivery, agree one with Person 1:
 1. **Polling (default, most reliable):** the board calls `GET http://<server-ip>:8000/command/next?room=2`
-   every 2-3 s. Reply is `{"command": null}` or `{"command": {"id":7,"room_id":2,"device":"ac","action":"off"}}`.
+   (with `X-Device-Key` header if `DEVICE_KEY` is enabled) every 2-3 s.
+   Reply is `{"command": null}` or `{"command": {"id":7,"room_id":2,"device":"ac","action":"off"}}`.
 2. **Push:** server `POST`s the command JSON to the board's URL. Enable with
    `POST /settings {"mode":"push","push_url":"http://<board>:8080/command"}` (or env `PT_MODE=push PT_PUSH_URL=...`).
    If the push fails the command stays queued, so polling still works as a backup.
+
+### Safety checks on commands
+- `POST /approve` refuses (`409`) if the room has no reading, shows `motion: true`, or its latest reading is older than `MAX_READING_AGE_SECONDS` (default `30` s; override with `SC_MAX_READING_AGE`).
+- `GET /command/next` re-checks reading freshness and `motion` again when collecting a queued command; if unsafe, the command is marked `refused` in `/commands` and `{"command": null}` is returned.
+- Queued commands that are not collected within `COMMAND_TTL_SECONDS` (default `60` s; override with `SC_COMMAND_TTL`) automatically become `expired` and are never delivered later.
 
 ## Person 3 → `ml/api.py`
 ```python

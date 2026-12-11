@@ -62,6 +62,7 @@ _VOCAB = (
     "temperature", "outside", "weather", "timetable", "schedule", "class", "classes",
     "forecast", "expected", "predict", "occupied", "empty", "vacant", "motion",
     "switch", "turn", "light", "lights", "fan", "fans", "status", "next",
+    "hours", "runtime", "running", "pattern", "patterns", "often",
 )
 
 _FOLLOWUP_CUES = (
@@ -77,6 +78,28 @@ def reset_sessions():
 
 def _name(room_id):
     return ROOMS.get(room_id, {}).get("name", f"Room {room_id}")
+
+
+def _pending_cards(room_id: int | None = None, limit: int = 2) -> list[dict]:
+    rows = db.q("SELECT * FROM recommendations WHERE status='pending' ORDER BY rupees DESC, id DESC")
+    if room_id is not None:
+        filtered = [r for r in rows if r["room_id"] == room_id]
+        rows = filtered or rows
+    return [
+        {
+            "id": r["id"],
+            "room_id": r["room_id"],
+            "room_name": _name(r["room_id"]),
+            "device": r["device"],
+            "action": r["action"],
+            "kwh": r["kwh"],
+            "rupees": r["rupees"],
+            "co2": r["co2"],
+            "reason": r["reason"],
+            "status": r["status"],
+        }
+        for r in rows[:limit]
+    ]
 
 
 def _latest_readings():
@@ -390,6 +413,25 @@ def answer(message: str, session_id: str = "default", history: list[dict] | None
         text = "Expected energy over the next 6 hours: " + ", ".join(f"{v} kWh" for v in nxt) + "."
         data = {"next_hours": nxt}
 
+    # 9b. Equipment running hours / runtime
+    elif _has_any(tokens, norm, ("runtime", "running", "hours")) and "library" not in tokens:
+        intent = "runtime"
+        rows = _latest_readings()
+        if not rows:
+            text = "No live readings yet, so running hours are 0."
+        else:
+            from main import _running_hours  # local import avoids circular startup import
+            totals = {d: 0.0 for d in ("light", "fan", "ac")}
+            for rid in ROOMS:
+                h = _running_hours(rid)["total"]
+                for d in totals:
+                    totals[d] = round(totals[d] + h[d], 3)
+            text = (
+                f"Recorded equipment running hours: AC {totals['ac']} h, "
+                f"Fan {totals['fan']} h, Light {totals['light']} h."
+            )
+            data = totals
+
     # 10. Occupancy list (empty / occupied rooms)
     elif _has_any(tokens, norm, ("empty", "occupied", "vacant", "motion")) and room_id is None:
         intent = "occupancy"
@@ -450,7 +492,7 @@ def answer(message: str, session_id: str = "default", history: list[dict] | None
         src = "ollama" if reply else "template"
         ctx["intent"] = intent
         ctx["history"] = (ctx["history"] + [{"role": "user", "content": message}, {"role": "assistant", "content": ans}])[-6:]
-        return {"answer": ans, "data": data, "source": src}
+        return {"answer": ans, "data": data, "source": src, "action_cards": []}
 
     if room_id:
         ctx["room_id"] = room_id
@@ -480,4 +522,5 @@ def answer(message: str, session_id: str = "default", history: list[dict] | None
     ans = reply or text
     src = "ollama" if reply else "template"
     ctx["history"] = (ctx["history"] + [{"role": "user", "content": message}, {"role": "assistant", "content": ans}])[-6:]
-    return {"answer": ans, "data": data, "source": src}
+    cards = _pending_cards(room_id) if intent in ("control", "recommend", "alerts", "wastage", "room") else []
+    return {"answer": ans, "data": data, "source": src, "action_cards": cards}

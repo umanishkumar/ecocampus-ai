@@ -1,13 +1,16 @@
 """Smart Campus (PS09) - Team D-Block - server that everything talks to.
 Run:  uvicorn main:app --reload --host 0.0.0.0 --port 8000     then open /docs
 """
+import csv
+import io
+import math
 import os
 import pathlib
 import secrets
 from datetime import datetime, timezone
 
 import requests
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -17,7 +20,16 @@ import context
 import db
 import integrations as ig
 import replay
-from config import DEVICES, LIVE_TIMEOUT_SECONDS, ROOMS
+from config import (
+    CO2_KG_PER_KWH,
+    COMMAND_TTL_SECONDS,
+    DEVICE_KW,
+    DEVICES,
+    LIVE_TIMEOUT_SECONDS,
+    MAX_READING_AGE_SECONDS,
+    ROOMS,
+    TARIFF_RS_PER_KWH,
+)
 
 app = FastAPI(title="Smart Campus API", version="1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -97,6 +109,88 @@ def _recent_readings(per_room=5):
     return out
 
 
+def _running_hours(room_id: int) -> dict:
+    """Compute real on-hours and idle-on-hours per device from recorded readings."""
+    rows = db.q(
+        "SELECT motion, light_on, fan_on, ac_on, received_at FROM readings WHERE room_id=? ORDER BY id ASC",
+        (room_id,),
+    )
+    total_sec = {d: 0.0 for d in DEVICES}
+    idle_sec = {d: 0.0 for d in DEVICES}
+    if rows:
+        max_gap = max(_max_reading_age(), 30)
+        ts_list = [_parse_utc(r["received_at"]) for r in rows]
+        for i in range(len(rows) - 1):
+            dt = max(0.0, min((ts_list[i + 1] - ts_list[i]).total_seconds(), max_gap))
+            for d in DEVICES:
+                if rows[i][f"{d}_on"]:
+                    total_sec[d] += dt
+                    if not rows[i]["motion"]:
+                        idle_sec[d] += dt
+        tail = max(0.0, (datetime.now(timezone.utc) - ts_list[-1]).total_seconds())
+        if tail <= max_gap:
+            for d in DEVICES:
+                if rows[-1][f"{d}_on"]:
+                    total_sec[d] += tail
+                    if not rows[-1]["motion"]:
+                        idle_sec[d] += tail
+    return {
+        "total": {d: round(total_sec[d] / 3600, 3) for d in DEVICES},
+        "idle": {d: round(idle_sec[d] / 3600, 3) for d in DEVICES},
+    }
+
+
+def _smart_suggestions() -> list[dict]:
+    """Derive pattern-based suggestions from SQLite history and timetable (no invented numbers)."""
+    suggestions = []
+    # 1. Rooms/devices repeatedly left on
+    repeats = db.q(
+        """SELECT room_id, device, COUNT(*) n
+           FROM alerts GROUP BY room_id, device HAVING n >= 2 ORDER BY n DESC"""
+    )
+    for row in repeats:
+        rid, dev, n = row["room_id"], row["device"], row["n"]
+        name = ROOMS.get(rid, {}).get("name", f"Room {rid}")
+        classes = context.today_classes(rid)
+        last_end = classes[-1]["end"] if classes else None
+        action_hint = (
+            f"Consider an end-of-class check around {last_end}."
+            if last_end
+            else "Consider posting an occupancy shutoff reminder."
+        )
+        suggestions.append({
+            "type": "repeat_wastage",
+            "room_id": rid,
+            "room_name": name,
+            "device": dev,
+            "count": n,
+            "message": f"{name} {dev.upper()} was left on {n} times when empty.",
+            "suggestion": action_hint,
+        })
+
+    # 2. Rooms currently empty with equipment still on right after a scheduled class
+    for rid, meta in ROOMS.items():
+        after = context.after_class_info(rid)
+        latest = _latest_reading(rid)
+        if not after or not latest or latest["motion"]:
+            continue
+        on_devs = [d.upper() for d in DEVICES if latest[f"{d}_on"]]
+        if on_devs:
+            suggestions.append({
+                "type": "after_class",
+                "room_id": rid,
+                "room_name": meta["name"],
+                "device": on_devs[0].lower(),
+                "count": len(on_devs),
+                "message": (
+                    f"{meta['name']} still has {', '.join(on_devs)} ON "
+                    f"{after['minutes_ago']} min after {after['subject']} ended at {after['end']}."
+                ),
+                "suggestion": "Approve pending recommendations or turn off idle devices after class.",
+            })
+    return suggestions
+
+
 def _house_keeping(reading: dict):
     """After each reading: confirm savings, resolve alerts, raise new alerts + advice."""
     rid = reading["room_id"]
@@ -120,15 +214,28 @@ def _house_keeping(reading: dict):
         busy, free_hours, note = context.room_schedule(alert["room_id"])
         if busy:
             continue
+        after = context.after_class_info(alert["room_id"])
+        atype = alert.get("type", "wastage")
+        if after and atype in ("wastage", "empty_room_device_on"):
+            atype = "left_on_after_class"
         aid = db.ex(
             "INSERT INTO alerts(room_id,device,type,message,status,created_at) VALUES(?,?,?,?,?,?)",
-            (alert["room_id"], alert["device"], alert.get("type", "wastage"), alert["message"], "open", db.now()),
+            (alert["room_id"], alert["device"], atype, alert["message"], "open", db.now()),
         )
         outside = context.outside_temp()
         rec = ig.recommend({**alert, "id": aid, "free_hours": free_hours, "outside_c": outside})
         extra = f" Timetable: {note}. Outside: {outside} C."
+        if after:
+            extra += f" Left on {after['minutes_ago']} min after {after['subject']} ended ({after['end']})."
+        repeat_n = db.one("SELECT COUNT(*) n FROM alerts WHERE room_id=? AND device=?",
+                          (alert["room_id"], alert["device"]))["n"]
+        if repeat_n >= 2:
+            rname = ROOMS.get(alert["room_id"], {}).get("name", f"Room {alert['room_id']}")
+            extra += f" Repeat pattern: {rname} {alert['device']} left on {repeat_n} times."
         if alert["device"] == "ac" and outside <= 24:
             extra += " Mild weather, so a fan is enough if people return."
+        elif alert["device"] == "ac" and outside >= 27:
+            extra += f" Warm outside ({outside} C), so idle AC wastes extra power."
         rec["reason"] += extra
         db.ex(
             """INSERT INTO recommendations(alert_id,room_id,device,action,kwh,rupees,co2,reason,status,created_at)
@@ -136,6 +243,36 @@ def _house_keeping(reading: dict):
             (aid, alert["room_id"], alert["device"], rec["action"], rec["kwh"], rec["rupees"],
              rec["co2"], rec["reason"], "pending", db.now()),
         )
+
+
+def _parse_utc(ts: str) -> datetime:
+    dt = datetime.fromisoformat(ts)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _max_reading_age() -> int:
+    return int(os.environ.get("SC_MAX_READING_AGE", MAX_READING_AGE_SECONDS))
+
+
+def _command_ttl() -> int:
+    return int(os.environ.get("SC_COMMAND_TTL", COMMAND_TTL_SECONDS))
+
+
+def _reading_age_seconds(reading: dict) -> float:
+    ts = reading.get("received_at") or reading.get("timestamp")
+    return (datetime.now(timezone.utc) - _parse_utc(ts)).total_seconds()
+
+
+def _expire_old_commands():
+    """Expire queued commands (and their pending savings) once they exceed COMMAND_TTL_SECONDS."""
+    ttl = _command_ttl()
+    now_dt = datetime.now(timezone.utc)
+    for c in db.q("SELECT id, recommendation_id, created_at FROM commands WHERE status='queued'"):
+        if (now_dt - _parse_utc(c["created_at"])).total_seconds() > ttl:
+            db.ex("UPDATE commands SET status='expired', detail='command expired before delivery' WHERE id=?", (c["id"],))
+            if c["recommendation_id"]:
+                db.ex("UPDATE savings SET status='expired' WHERE recommendation_id=? AND status='pending'",
+                      (c["recommendation_id"],))
 
 
 def _log_command(room_id, device, action, status, who, rec_id, detail=""):
@@ -153,12 +290,24 @@ def require_admin(x_admin_key: str = Header(default="")):
         raise HTTPException(401, "Admin key required")
 
 
+def require_device(x_device_key: str = Header(default="")):
+    """Protects device endpoints when the DEVICE_KEY environment variable is set."""
+    key = os.environ.get("DEVICE_KEY", "")
+    if key and not secrets.compare_digest(x_device_key.encode(), key.encode()):
+        raise HTTPException(401, "Device key required")
+
+
 ADMIN = [Depends(require_admin)]
+DEVICE = [Depends(require_device)]
 
 
 # --------------------------------------------------------------- endpoints
-@app.post("/reading")
+@app.post("/reading", dependencies=DEVICE)
 def post_reading(r: Reading):
+    if r.room_id not in ROOMS:
+        raise HTTPException(400, f"Unknown room_id {r.room_id}")
+    if not math.isfinite(r.temperature):
+        raise HTTPException(400, "Invalid temperature")
     row = r.model_dump()
     row["timestamp"] = row["timestamp"] or db.now()
     for k in ("motion", "light_on", "fan_on", "ac_on"):
@@ -179,7 +328,18 @@ def get_rooms():
     out = []
     for rid, meta in ROOMS.items():
         r = _latest_reading(rid)
-        item = {"room_id": rid, "name": meta["name"], "type": meta["type"], "has_data": r is not None}
+        busy, free_hours, note = context.room_schedule(rid)
+        after = context.after_class_info(rid)
+        hrs = _running_hours(rid)
+        wastage_count = db.one("SELECT COUNT(*) n FROM alerts WHERE room_id=?", (rid,))["n"]
+        item = {
+            "room_id": rid, "name": meta["name"], "type": meta["type"],
+            "has_data": r is not None,
+            "schedule": {"busy": busy, "free_hours": free_hours, "note": note, "after_class": after},
+            "running_hours": hrs["total"],
+            "idle_hours": hrs["idle"],
+            "wastage_count": wastage_count,
+        }
         if r:
             item.update({
                 "temperature": r["temperature"], "motion": bool(r["motion"]),
@@ -188,6 +348,47 @@ def get_rooms():
             })
         out.append(item)
     return out
+
+
+@app.get("/insights")
+def get_insights():
+    """Campus-wide occupancy, weather, timetable, equipment running hours, and smart pattern suggestions."""
+    occ = empty = no_data = 0
+    total_hrs = {d: 0.0 for d in DEVICES}
+    idle_hrs = {d: 0.0 for d in DEVICES}
+    for rid in ROOMS:
+        r = _latest_reading(rid)
+        if r is None:
+            no_data += 1
+        elif r["motion"]:
+            occ += 1
+        else:
+            empty += 1
+        hrs = _running_hours(rid)
+        for d in DEVICES:
+            total_hrs[d] = round(total_hrs[d] + hrs["total"][d], 3)
+            idle_hrs[d] = round(idle_hrs[d] + hrs["idle"][d], 3)
+
+    classes = [
+        {**c, "room_name": ROOMS.get(c["room_id"], {}).get("name", str(c["room_id"]))}
+        for c in context.today_classes()
+    ]
+    return {
+        "weather": {
+            "outside_c": context.outside_temp(),
+            "simulated": True,
+            "time_label": context.now().strftime("%a %H:%M"),
+        },
+        "occupancy": {"occupied": occ, "empty": empty, "no_data": no_data, "total": len(ROOMS)},
+        "equipment_hours": {"total": total_hrs, "idle": idle_hrs},
+        "timetable_today": classes,
+        "smart_suggestions": _smart_suggestions(),
+        "rates": {
+            "device_kw": DEVICE_KW,
+            "tariff_rs_per_kwh": TARIFF_RS_PER_KWH,
+            "co2_kg_per_kwh": CO2_KG_PER_KWH,
+        },
+    }
 
 
 @app.get("/status")
@@ -199,6 +400,8 @@ def get_status():
         "pt_online": online,
         "dry_run": SETTINGS["dry_run"],
         "mode": SETTINGS["mode"],
+        "admin_protected": bool(os.environ.get("ADMIN_KEY")),
+        "device_protected": bool(os.environ.get("DEVICE_KEY")),
     }
 
 
@@ -225,6 +428,16 @@ def get_recommendations():
     rows = db.q("SELECT * FROM recommendations ORDER BY (status='pending') DESC, rupees DESC, id DESC LIMIT 50")
     for r in rows:
         r["room_name"] = ROOMS.get(r["room_id"], {}).get("name", str(r["room_id"]))
+        tags = []
+        if "Left on" in (r.get("reason") or "") or context.after_class_info(r["room_id"]):
+            tags.append("After class")
+        n = db.one("SELECT COUNT(*) n FROM alerts WHERE room_id=? AND device=?",
+                   (r["room_id"], r["device"]))["n"]
+        if n >= 2:
+            tags.append(f"Often left on ({n}x)")
+        if "Mild weather" in (r.get("reason") or ""):
+            tags.append("Mild weather")
+        r["tags"] = tags
     return rows
 
 
@@ -237,12 +450,22 @@ def approve(a: Approval):
         raise HTTPException(409, f"Recommendation is already {rec['status']}")
     if rec["device"] not in DEVICES:
         raise HTTPException(400, "Unknown device")
-    # SAFETY: never switch anything off in a room that shows motion
+    # SAFETY: never switch anything off in a room that shows motion or has missing/old readings
     latest = _latest_reading(rec["room_id"])
-    if latest is None or latest["motion"]:
+    if latest is None:
         _log_command(rec["room_id"], rec["device"], rec["action"], "refused", a.approved_by, rec["id"],
-                     "motion detected" if latest else "no reading for room")
-        raise HTTPException(409, "Refused: the room shows motion (or has no live reading)")
+                     "no reading for room")
+        raise HTTPException(409, "Refused: no live reading for room")
+    if latest["motion"]:
+        _log_command(rec["room_id"], rec["device"], rec["action"], "refused", a.approved_by, rec["id"],
+                     "motion detected")
+        raise HTTPException(409, "Refused: the room shows motion")
+    age = _reading_age_seconds(latest)
+    max_age = _max_reading_age()
+    if age > max_age:
+        _log_command(rec["room_id"], rec["device"], rec["action"], "refused", a.approved_by, rec["id"],
+                     f"reading too old ({int(age)}s > {max_age}s)")
+        raise HTTPException(409, f"Refused: latest reading is too old ({int(age)}s > {max_age}s)")
 
     db.ex("UPDATE recommendations SET status='approved', decided_at=?, decided_by=? WHERE id=?",
           (db.now(), a.approved_by, rec["id"]))
@@ -255,7 +478,9 @@ def approve(a: Approval):
         status, detail = "dry_run", "dry run: nothing sent"
     elif SETTINGS["mode"] == "push" and SETTINGS["push_url"]:
         try:
-            requests.post(SETTINGS["push_url"], json=cmd, timeout=3).raise_for_status()
+            dkey = os.environ.get("DEVICE_KEY", "")
+            hdrs = {"X-Device-Key": dkey} if dkey else {}
+            requests.post(SETTINGS["push_url"], json=cmd, headers=hdrs, timeout=3).raise_for_status()
             status, detail = "sent", "pushed to board"
         except Exception as e:
             status, detail = "queued", f"push failed ({e.__class__.__name__}); queued for polling"
@@ -277,13 +502,35 @@ def reject(r: Rejection):
     return {"ok": True}
 
 
-@app.get("/command/next")
+@app.get("/command/next", dependencies=DEVICE)
 def command_next(room: int = Query(...)):
-    """Polling delivery: the board asks every few seconds, we hand over one waiting command."""
+    """Polling delivery: re-checks expiry, freshness, and motion before handing out a command."""
+    if room not in ROOMS:
+        raise HTTPException(400, f"Unknown room {room}")
     _last_seen["poll"] = datetime.now(timezone.utc)
+    _expire_old_commands()
+
     c = db.one("SELECT * FROM commands WHERE room_id=? AND status='queued' ORDER BY id LIMIT 1", (room,))
     if not c:
         return {"command": None}
+
+    latest = _latest_reading(room)
+    max_age = _max_reading_age()
+    refuse_reason = None
+    if latest is None:
+        refuse_reason = "no reading on collection"
+    elif _reading_age_seconds(latest) > max_age:
+        refuse_reason = f"reading too old on collection (>{max_age}s)"
+    elif c["action"] == "off" and latest["motion"]:
+        refuse_reason = "motion detected on collection"
+
+    if refuse_reason:
+        db.ex("UPDATE commands SET status='refused', detail=? WHERE id=?", (refuse_reason, c["id"]))
+        if c["recommendation_id"]:
+            db.ex("UPDATE savings SET status='expired' WHERE recommendation_id=? AND status='pending'",
+                  (c["recommendation_id"],))
+        return {"command": None}
+
     db.ex("UPDATE commands SET status='sent', detail='delivered by polling' WHERE id=?", (c["id"],))
     return {"command": {"id": c["id"], "room_id": c["room_id"], "device": c["device"], "action": c["action"]}}
 
@@ -291,6 +538,7 @@ def command_next(room: int = Query(...)):
 @app.get("/commands")
 def get_commands():
     """Audit log: every command with time, room and who approved it."""
+    _expire_old_commands()
     return db.q("SELECT * FROM commands ORDER BY id DESC LIMIT 100")
 
 
@@ -301,12 +549,18 @@ def post_whatif(s: Scenario):
 
 @app.get("/savings")
 def get_savings():
+    _expire_old_commands()
     rows = db.q("SELECT * FROM savings WHERE status='confirmed' ORDER BY confirmed_at, id")
     cum, run = [], 0.0
     for r in rows:
         run += r["rupees"]
         cum.append({"t": r["confirmed_at"], "rupees": round(run, 2)})
     pending = db.one("SELECT COUNT(*) n FROM savings WHERE status='pending'")["n"]
+    bva = replay.totals()
+    base_kwh = bva["baseline_kwh"]
+    act_kwh = bva["actual_kwh"]
+    diff_kwh = round(base_kwh - act_kwh, 2)
+    pct = round((diff_kwh / base_kwh) * 100, 1) if base_kwh > 0 else 0.0
     return {
         "confirmed_actions": len(rows),
         "pending_actions": pending,
@@ -314,8 +568,95 @@ def get_savings():
         "rupees": round(sum(r["rupees"] for r in rows), 2),
         "co2": round(sum(r["co2"] for r in rows), 3),
         "cumulative": cum,
-        "baseline_vs_actual": replay.totals(),
+        "baseline_vs_actual": bva,
+        "before_after": {
+            "before": {
+                "kwh": base_kwh,
+                "rupees": round(base_kwh * TARIFF_RS_PER_KWH, 2),
+                "co2": round(base_kwh * CO2_KG_PER_KWH, 2),
+            },
+            "after": {
+                "kwh": act_kwh,
+                "rupees": round(act_kwh * TARIFF_RS_PER_KWH, 2),
+                "co2": round(act_kwh * CO2_KG_PER_KWH, 2),
+            },
+            "saved_kwh": diff_kwh,
+            "saved_rupees": round(diff_kwh * TARIFF_RS_PER_KWH, 2),
+            "saved_co2": round(diff_kwh * CO2_KG_PER_KWH, 2),
+            "reduction_pct": pct,
+        },
     }
+
+
+@app.get("/report/esg")
+def get_esg_report():
+    """Structured ESG sustainability summary for the dashboard report & print view."""
+    sav = get_savings()
+    ba = sav["before_after"]
+    cmd_counts = {
+        row["status"]: row["n"]
+        for row in db.q("SELECT status, COUNT(*) n FROM commands GROUP BY status")
+    }
+    confirmed_rows = db.q(
+        """SELECT room_id, device, kwh, rupees, co2, confirmed_at
+           FROM savings WHERE status='confirmed' ORDER BY id DESC LIMIT 50"""
+    )
+    for r in confirmed_rows:
+        r["room_name"] = ROOMS.get(r["room_id"], {}).get("name", str(r["room_id"]))
+    return {
+        "generated_at": db.now(),
+        "campus": "D-Block Smart Campus",
+        "source": "live" if _pt_online() else "replay",
+        "confirmed": {
+            "actions": sav["confirmed_actions"],
+            "pending_actions": sav["pending_actions"],
+            "kwh": sav["kwh"],
+            "rupees": sav["rupees"],
+            "co2": sav["co2"],
+            "trees_equivalent_per_year": round(sav["co2"] / 21.0, 2),
+        },
+        "before_after": {
+            **ba,
+            "trees_equivalent_per_year": round(max(0.0, ba["saved_co2"]) / 21.0, 2),
+        },
+        "audit_summary": cmd_counts,
+        "confirmed_history": confirmed_rows,
+    }
+
+
+@app.get("/report/esg.csv")
+def export_esg_csv():
+    """Downloadable CSV ESG sustainability & audit report."""
+    rep = get_esg_report()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Smart Campus ESG Sustainability Report", rep["generated_at"]])
+    w.writerow([])
+    w.writerow(["Section", "Metric", "Value", "Unit / Note"])
+    w.writerow(["Live Confirmed", "Actions Confirmed", rep["confirmed"]["actions"], "actions"])
+    w.writerow(["Live Confirmed", "Energy Saved", rep["confirmed"]["kwh"], "kWh"])
+    w.writerow(["Live Confirmed", "Cost Saved", rep["confirmed"]["rupees"], "INR"])
+    w.writerow(["Live Confirmed", "CO2 Avoided", rep["confirmed"]["co2"], "kg CO2"])
+    w.writerow(["Live Confirmed", "Trees Equivalent (est. 21 kg CO2/tree/yr)", rep["confirmed"]["trees_equivalent_per_year"], "trees/yr"])
+    ba = rep["before_after"]
+    w.writerow(["Replay Before/After", "Before (Baseline)", ba["before"]["kwh"], "kWh"])
+    w.writerow(["Replay Before/After", "After (Smart Campus)", ba["after"]["kwh"], "kWh"])
+    w.writerow(["Replay Before/After", "Energy Reduction", ba["saved_kwh"], f"{ba['reduction_pct']}%"])
+    w.writerow(["Replay Before/After", "CO2 Avoided (Replay)", ba["saved_co2"], "kg CO2"])
+    w.writerow([])
+    w.writerow(["Confirmed Actions History", "Room", "Device", "kWh", "INR", "kg CO2", "Confirmed At"])
+    for r in rep["confirmed_history"]:
+        w.writerow(["", r["room_name"], r["device"], r["kwh"], r["rupees"], r["co2"], r["confirmed_at"]])
+    w.writerow([])
+    w.writerow(["Command Audit Log", "Room", "Device", "Action", "Status", "Approved By", "Detail", "Created At"])
+    for c_row in db.q("SELECT * FROM commands ORDER BY id DESC LIMIT 100"):
+        rname = ROOMS.get(c_row["room_id"], {}).get("name", str(c_row["room_id"]))
+        w.writerow(["", rname, c_row["device"], c_row["action"], c_row["status"], c_row["approved_by"], c_row["detail"], c_row["created_at"]])
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="smart-campus-esg-report.csv"'},
+    )
 
 
 @app.get("/replay")
@@ -323,7 +664,7 @@ def get_replay():
     return replay.snapshot()
 
 
-@app.post("/replay/control")
+@app.post("/replay/control", dependencies=ADMIN)
 def replay_control(c: ReplayControl):
     return replay.control(c.action, c.speed)
 
@@ -338,7 +679,7 @@ def chat_suggestions():
     return chatbot.SUGGESTIONS
 
 
-@app.get("/settings")
+@app.get("/settings", dependencies=ADMIN)
 def get_settings():
     return SETTINGS
 
@@ -350,6 +691,8 @@ def post_settings(s: SettingsIn):
     if s.mode in ("push", "polling"):
         SETTINGS["mode"] = s.mode
     if s.push_url is not None:
+        if s.push_url and not s.push_url.startswith(("http://", "https://")):
+            raise HTTPException(400, "push_url must start with http:// or https://")
         SETTINGS["push_url"] = s.push_url
     return SETTINGS
 
@@ -358,6 +701,18 @@ def post_settings(s: SettingsIn):
 def get_integrations():
     """Which teammate functions are real and which are still fake."""
     return ig.STATUS
+
+
+@app.get("/integrations/details")
+def get_integrations_details():
+    """Detailed status including validation/runtime fallback errors."""
+    return ig.DETAILS
+
+
+@app.post("/integrations/reload", dependencies=ADMIN)
+def reload_integrations():
+    """Re-import ml/api.py and energy/api.py without restarting the server."""
+    return ig.reload()
 
 
 @app.post("/admin/reset", dependencies=ADMIN)

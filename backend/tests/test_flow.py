@@ -2,6 +2,7 @@
 Run from backend/:   python -m pytest -q
 """
 import os
+import re
 import sys
 import tempfile
 
@@ -24,8 +25,8 @@ def reading(room=2, motion=False, ac=True):
     assert r.status_code == 200
 
 
-def test_full_story_three_times():
-    for _ in range(3):  # "run it several times in a row with no manual fixes"
+def test_full_story_five_times():
+    for _ in range(5):  # "run it 5 times in a row with no manual fixes"
         c.post("/admin/reset")
         reading(motion=True)
         for _ in range(3):
@@ -34,6 +35,7 @@ def test_full_story_three_times():
         assert len(alerts) == 1 and alerts[0]["device"] == "ac"
         recs = [r for r in c.get("/recommendations").json() if r["status"] == "pending"]
         assert recs and recs[0]["rupees"] > 0
+        assert c.get("/insights").json()["occupancy"]["empty"] == 1
 
         a = c.post("/approve", json={"recommendation_id": recs[0]["id"], "approved_by": "tester"})
         assert a.status_code == 200 and a.json()["status"] == "queued"
@@ -46,6 +48,7 @@ def test_full_story_three_times():
         reading(ac=False)                              # new reading confirms it
         s = c.get("/savings").json()
         assert s["confirmed_actions"] == 1 and s["rupees"] > 0
+        assert s["before_after"]["before"]["kwh"] >= s["before_after"]["after"]["kwh"]
         assert c.get("/alerts?status=open").json() == []
         log = c.get("/commands").json()
         assert log[0]["approved_by"] == "tester"
@@ -99,7 +102,11 @@ def test_admin_key(monkeypatch):
 
 def test_remaining_endpoints_and_reject():
     c.post("/admin/reset")
-    assert c.get("/").status_code == 200
+    home = c.get("/")
+    assert home.status_code == 200
+    assert "http://" not in home.text and "https://" not in home.text
+    for asset in re.findall(r'(?:src|href)="(/assets/[^"]+)"', home.text):
+        assert c.get(asset).status_code == 200
 
     st = c.get("/status")
     assert st.status_code == 200 and "pt_online" in st.json()
@@ -124,3 +131,9 @@ def test_remaining_endpoints_and_reject():
     rj = c.post("/reject", json={"recommendation_id": rec["id"], "rejected_by": "tester"})
     assert rj.status_code == 200 and rj.json()["ok"] is True
     assert c.post("/reject", json={"recommendation_id": rec["id"]}).status_code == 409
+
+    esg = c.get("/report/esg")
+    assert esg.status_code == 200 and "trees_equivalent_per_year" in esg.json()["confirmed"]
+    esg_csv = c.get("/report/esg.csv")
+    assert esg_csv.status_code == 200 and "text/csv" in esg_csv.headers["content-type"]
+    assert "Smart Campus ESG Sustainability Report" in esg_csv.text

@@ -9,9 +9,19 @@ import Savings from './pages/Savings.jsx'
 import Network from './pages/Network.jsx'
 import Chat from './pages/Chat.jsx'
 import Audit from './pages/Audit.jsx'
+import DigitalTwin from './pages/DigitalTwin.jsx'
 
 const PAGES = {
-  Overview, Forecast, Alerts, Recommendations, 'What-if': WhatIf, Savings, Network, Chat, 'Audit log': Audit,
+  Overview,
+  'Digital twin': DigitalTwin,
+  Forecast,
+  Alerts,
+  Recommendations,
+  'What-if': WhatIf,
+  Savings,
+  Network,
+  Chat,
+  'Audit log': Audit,
 }
 
 export default function App() {
@@ -21,14 +31,24 @@ export default function App() {
   const Page = PAGES[page]
 
   const toggleDry = async () => {
-    await post('/settings', { dry_run: !status.dry_run })
-    reload()
+    try {
+      await post('/settings', { dry_run: !status.dry_run })
+      reload()
+    } catch (e) {
+      window.alert(e.message)
+    }
   }
 
   return (
     <>
       <header>
-        <h1>Smart Campus · Team D-Block</h1>
+        <div className="brand">
+          <div className="brand-dot" aria-hidden="true">⚡</div>
+          <div>
+            <h1>Smart Campus · Team D-Block</h1>
+            <div className="brand-sub">Sustainable Energy &amp; Automation Console</div>
+          </div>
+        </div>
         <div className="inline">
           {savings && (
             <span className="badge b-live">₹ {savings.rupees.toFixed(2)} saved so far</span>

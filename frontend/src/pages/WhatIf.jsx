@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { COLORS, post } from '../api.js'
+import { EmptyState, ErrorBanner } from '../Feedback.jsx'
 import Chart from '../Plot.jsx'
 
 export default function WhatIf() {
@@ -7,10 +8,18 @@ export default function WhatIf() {
   const [hour, setHour] = useState(17)
   const [res, setRes] = useState(null)
   const [err, setErr] = useState(null)
+  const [busy, setBusy] = useState(false)
 
   const run = async () => {
-    try { setRes(await post('/whatif', { target, off_hour: Number(hour) })); setErr(null) }
-    catch (e) { setErr(e.message) }
+    setBusy(true)
+    try {
+      setRes(await post('/whatif', { target, off_hour: Number(hour) }))
+      setErr(null)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
   }
   const saved = res && {
     kwh: res.baseline.kwh - res.new.kwh,
@@ -32,10 +41,17 @@ export default function WhatIf() {
         <select value={hour} onChange={(e) => setHour(e.target.value)}>
           {[14, 15, 16, 17, 18, 19, 20].map((h) => <option key={h} value={h}>{h}:00</option>)}
         </select>
-        <button className="btn go" onClick={run}>Run scenario</button>
+        <button className="btn go" disabled={busy} onClick={run}>
+          {busy ? 'Running…' : 'Run scenario'}
+        </button>
       </div>
-      {err && <p className="err">{err}</p>}
-      {res && (
+      {err && <ErrorBanner title="Could not run scenario" message={err} onRetry={run} />}
+      {!res ? (
+        <EmptyState
+          title="Compare a shutoff policy"
+          hint="Choose a room group and shutoff hour above, then click Run scenario to see daily energy, cost, and CO₂ savings."
+        />
+      ) : (
         <div className="card">
           <Chart
             height={300}
