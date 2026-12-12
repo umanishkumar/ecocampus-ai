@@ -75,8 +75,9 @@ class Rejection(BaseModel):
 
 
 class Scenario(BaseModel):
-    target: str = "all"       # labs | classrooms | all
+    target: str = "all"       # labs | classrooms | library | all
     off_hour: int = 17
+    ac_temp_c: float | None = None
 
 
 class ChatIn(BaseModel):
@@ -709,9 +710,91 @@ def get_integrations_details():
     return ig.DETAILS
 
 
+_ML_SUMMARY_CACHE = None
+
+
+@app.post("/api/ml/analyze")
+def ml_analyze(payload: dict):
+    """Person 3 Stage 8B endpoint: building-level forecast, wastage detection, and advice."""
+    if not ig.ml_loaded():
+        raise HTTPException(503, "Person 3 ML artifacts are not loaded")
+    try:
+        if payload.get("use_sample") and not payload.get("kwh_history"):
+            mode = payload.get("source_mode") or "historical_replay"
+            bid = payload.get("building_id") or "D-Block"
+            payload = ig.default_ml_payload(source_mode=mode, building_id=bid)
+        return ig.analyze_building_ml(payload)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.get("/api/ml/summary")
+def ml_summary():
+    """Cached Person 3 Stage 8A/8B/8C metrics, I-BLEND vs XGBoost trace, and top advice."""
+    global _ML_SUMMARY_CACHE
+    if not ig.ml_loaded():
+        return {"available": False, "reason": "Person 3 ML artifacts not loaded"}
+    if _ML_SUMMARY_CACHE is not None:
+        return _ML_SUMMARY_CACHE
+
+    out_dir = ig.ml_outputs_dir()
+    metrics, improvements, series = [], [], []
+    m_path = out_dir / "stage8c_forecasting_metrics.csv"
+    if m_path.exists():
+        with open(m_path, newline="", encoding="utf-8") as f:
+            metrics = list(csv.DictReader(f))
+    b_path = out_dir / "stage8c_baseline_improvement.csv"
+    if b_path.exists():
+        with open(b_path, newline="", encoding="utf-8") as f:
+            improvements = list(csv.DictReader(f))
+    f_path = out_dir / "forecast_results.csv"
+    if f_path.exists():
+        with open(f_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        for r in rows[:72]:
+            series.append({
+                "timestamp": r["timestamp"],
+                "actual": round(float(r["actual_kwh"]), 2),
+                "xgb": round(float(r["xgb_pred"]), 2),
+                "baseline": round(float(r["pred_prev_week"]), 2),
+            })
+
+    analysis = ig.analyze_building_ml(ig.default_ml_payload("historical_replay", "D-Block (I-BLEND)"))
+    _ML_SUMMARY_CACHE = {
+        "available": True,
+        "model_training_building": analysis["model_training_building"],
+        "forecast": analysis["forecast"],
+        "estimated_excess_kwh_not_verified_savings": analysis["estimated_excess_kwh_not_verified_savings"],
+        "administrator_approval_required": analysis["administrator_approval_required"],
+        "metrics": metrics,
+        "improvements": improvements,
+        "series": series,
+        "events_count": len(analysis["events"]),
+        "recommendations": analysis["recommendations"][:6],
+    }
+    return _ML_SUMMARY_CACHE
+
+
+@app.get("/api/energy/campus")
+def energy_campus():
+    """Person 4 energy_from_readings across recorded Packet Tracer readings."""
+    from energy.calculator import energy_from_readings
+    rows = db.q("SELECT * FROM readings ORDER BY id ASC LIMIT 2000")
+    return energy_from_readings(rows)
+
+
+@app.get("/api/energy/optimize")
+def energy_optimize(day: str = Query(default="Mon")):
+    """Person 4 schedule optimizer: spread heavy lab loads and merge small classes."""
+    from energy.optimizer import optimize_schedule
+    return optimize_schedule(day=day)
+
+
 @app.post("/integrations/reload", dependencies=ADMIN)
 def reload_integrations():
     """Re-import ml/api.py and energy/api.py without restarting the server."""
+    global _ML_SUMMARY_CACHE
+    _ML_SUMMARY_CACHE = None
     return ig.reload()
 
 

@@ -90,7 +90,52 @@ def what_if(scenario):
     finally:
         monkeypatch.undo()
         _restore_teammates()
-    assert all(v == "fake" for v in c.get("/integrations").json().values())
+    restored = c.get("/integrations").json()
+    assert all(v == "real" for v in restored.values())
+
+
+def test_person4_energy_package_and_optimizer():
+    st = c.get("/integrations").json()
+    assert st["room_power (Person 4)"] == "real"
+    assert st["what_if (Person 4)"] == "real"
+
+    wi = c.post("/whatif", json={"target": "labs", "off_hour": 17, "ac_temp_c": 26})
+    assert wi.status_code == 200
+    body = wi.json()
+    assert body["baseline"]["kwh"] > body["new"]["kwh"]
+    assert body["scenario"]["ac_temp_c"] == 26.0
+
+    campus = c.get("/api/energy/campus")
+    assert campus.status_code == 200 and len(campus.json()["rooms"]) == 5
+
+    opt = c.get("/api/energy/optimize?day=Mon")
+    assert opt.status_code == 200
+    assert opt.json()["summary"]["peak_reduction_kw"] >= 0
+    assert opt.json()["summary"]["kwh_saved"] >= 0
+
+
+def test_person3_ml_package_analyze_and_summary():
+    st = c.get("/integrations").json()
+    assert st["forecast (Person 3)"] == "real"
+    assert st["detect_wastage (Person 3)"] == "real"
+    assert st["recommend (Person 3)"] == "real"
+
+    summary = c.get("/api/ml/summary")
+    assert summary.status_code == 200
+    body = summary.json()
+    assert body["available"] is True
+    assert body["administrator_approval_required"] is True
+    assert len(body["series"]) > 0 and len(body["recommendations"]) > 0
+
+    res = c.post("/api/ml/analyze", json={"use_sample": True, "source_mode": "historical_replay", "building_id": "D-Block"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["forecast"]["predicted_kwh"] > 0
+    assert data["control_commands"] == []
+    assert data["administrator_approval_required"] is True
+
+    bad = c.post("/api/ml/analyze", json={"source_mode": "bad_mode"})
+    assert bad.status_code == 400
 
 
 def test_bad_teammate_outputs_fall_back_safely(monkeypatch):

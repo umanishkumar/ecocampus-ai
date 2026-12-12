@@ -488,6 +488,9 @@ def answer(message: str, session_id: str = "default", history: list[dict] | None
             if is_help
             else "I do not have that data. I can answer about live room power, temperatures, occupancy, timetable, outside weather, forecast, alerts, recommendations, savings, and what-if scenarios."
         )
+        # guard: drop cut-off answers and answers that mention no room, number or system info
+        if reply and (reply[-1] not in ".!?" or not (is_help or llm._numbers(reply) or any(n in reply.lower() for n in llm._ROOM_NAMES))):
+            reply = None
         ans = reply or fallback
         src = "ollama" if reply else "template"
         ctx["intent"] = intent
