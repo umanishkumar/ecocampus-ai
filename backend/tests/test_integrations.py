@@ -238,3 +238,61 @@ def test_packet_tracer_push_and_fallback_end_to_end(monkeypatch):
         c.post("/settings", json={"mode": "polling", "push_url": ""})
         srv.shutdown()
         srv.server_close()
+
+
+def test_packet_tracer_sbc_adapter_and_approved_command():
+    c.post("/admin/reset")
+    c.post("/settings", json={"mode": "polling", "push_url": ""})
+
+    def post_sbc_reading(occupied, ac_on):
+        return c.post("/packet-tracer/reading", json={
+            "classroom": "B",
+            "motion": 1023 if occupied else 0,
+            "temperature": 605,
+            "occupied": int(occupied),
+            "light_on": int(occupied),
+            "fan_on": int(occupied),
+            "ac_on": int(ac_on),
+        })
+
+    for occupied in (True, False, False, False):
+        response = post_sbc_reading(occupied, ac_on=True)
+        assert response.status_code == 200
+        assert response.text == "OK"
+
+    room = next(room for room in c.get("/rooms").json() if room["room_id"] == 2)
+    assert room["motion"] is False
+    assert room["temperature"] == 22.0
+    assert room["ac_on"] is True
+    assert c.get("/status").json()["pt_online"] is True
+
+    recommendation = next(
+        rec for rec in c.get("/recommendations").json()
+        if rec["room_id"] == 2 and rec["device"] == "ac" and rec["status"] == "pending"
+    )
+    approved = c.post("/approve", json={"recommendation_id": recommendation["id"]})
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "queued"
+
+    response = post_sbc_reading(occupied=False, ac_on=True)
+    assert response.status_code == 200
+    assert response.text == "AC_OFF"
+
+    response = post_sbc_reading(occupied=False, ac_on=False)
+    assert response.status_code == 200
+    assert response.text == "OK"
+    assert c.get("/savings").json()["confirmed_actions"] == 1
+
+
+def test_packet_tracer_sbc_adapter_obeys_device_key(monkeypatch):
+    monkeypatch.setenv("DEVICE_KEY", "pt-secret")
+    response = c.post("/packet-tracer/reading", json={
+        "classroom": "A",
+        "motion": 0,
+        "temperature": 605,
+        "occupied": 0,
+        "light_on": 0,
+        "fan_on": 0,
+        "ac_on": 0,
+    })
+    assert response.status_code == 401

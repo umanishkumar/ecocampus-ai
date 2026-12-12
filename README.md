@@ -16,6 +16,8 @@ Needs Python 3.10+ and Node.js 18+ for the first setup. **Works 100% offline onc
 
 Then open **http://localhost:8000** (dashboard) and **http://localhost:8000/docs** (API docs).
 `demo` starts `fake_sensor.py` in a second window so you can demo the full loop without Packet Tracer.
+For Cisco Packet Tracer SBC setup, follow [`packet-tracer/README.md`](packet-tracer/README.md)
+and load [`packet-tracer/sbc_smart_campus.py`](packet-tracer/sbc_smart_campus.py) on each board.
 
 ### Manual / development mode
 ```bash
@@ -73,6 +75,7 @@ The chatbot works **offline** in both modes:
 | Endpoint | What it does |
 |----------|--------------|
 | `POST /reading` | Receive a board reading (`X-Device-Key` if `DEVICE_KEY` set), store in SQLite, detect wastage |
+| `POST /packet-tracer/reading` | Accept Packet Tracer SBC readings and return approved commands as plain-text tokens |
 | `GET /rooms` | Latest status, schedule, running/idle hours, and power per room |
 | `GET /insights` | Campus occupancy, weather, equipment runtime, today's timetable, smart patterns, and config rates |
 | `GET /forecast` | Forecast vs. actual (replay window) + next 6 hours |

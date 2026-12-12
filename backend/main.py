@@ -8,12 +8,14 @@ import os
 import pathlib
 import secrets
 from datetime import datetime, timezone
+from typing import Literal
 
 import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field, field_validator
 
 import chat as chatbot
 import context
@@ -62,6 +64,25 @@ class Reading(BaseModel):
     light_on: bool
     fan_on: bool
     ac_on: bool
+
+
+class PacketTracerReading(BaseModel):
+    classroom: Literal["A", "B", "C", "D", "E"]
+    motion: int = Field(ge=0, le=1023)
+    temperature: int = Field(ge=0, le=1023)
+    occupied: bool
+    light_on: bool
+    fan_on: bool
+    ac_on: bool
+
+    @field_validator("occupied", "light_on", "fan_on", "ac_on", mode="before")
+    @classmethod
+    def parse_packet_tracer_boolean(cls, value):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        raise ValueError("must be a boolean or 0/1")
 
 
 class Approval(BaseModel):
@@ -322,6 +343,34 @@ def post_reading(r: Reading):
     _last_seen["reading"] = datetime.now(timezone.utc)
     _house_keeping(row)
     return {"ok": True}
+
+
+@app.post("/packet-tracer/reading", dependencies=DEVICE)
+def post_packet_tracer_reading(r: PacketTracerReading):
+    room_id = ord(r.classroom) - ord("A") + 1
+    temperature_c = round((r.temperature - 261) / 15.64, 1)
+    post_reading(Reading(
+        room_id=room_id,
+        temperature=temperature_c,
+        motion=r.occupied,
+        light_on=r.light_on,
+        fan_on=r.fan_on,
+        ac_on=r.ac_on,
+    ))
+
+    command = command_next(room=room_id)["command"]
+    if command is None:
+        return PlainTextResponse("OK")
+
+    token = {
+        ("light", "off"): "LIGHT_OFF",
+        ("light", "on"): "LIGHT_AUTO",
+        ("fan", "off"): "FAN_OFF",
+        ("fan", "on"): "FAN_AUTO",
+        ("ac", "off"): "AC_OFF",
+        ("ac", "on"): "AC_AUTO",
+    }[(command["device"], command["action"])]
+    return PlainTextResponse(token)
 
 
 @app.get("/rooms")
