@@ -1,10 +1,13 @@
 import { useState } from 'react'
+import { BrainCircuit, ShieldCheck } from 'lucide-react'
 import { post, usePoll } from '../api.js'
-import { EmptyState, ErrorBanner, Loading } from '../Feedback.jsx'
+import { EmptyState, ErrorBanner, PageHead, Loading } from '../Feedback.jsx'
+import { MotionCard } from '../motion.jsx'
 
 export default function Recommendations() {
   const { data: recs, error, reload } = usePoll('/recommendations', 2000)
   const { data: insights } = usePoll('/insights', 4000)
+  const { data: ml } = usePoll('/api/ml/summary', 15000)
   const [msg, setMsg] = useState({})   // per-recommendation feedback
   const [busy, setBusy] = useState(null)
 
@@ -31,9 +34,11 @@ export default function Recommendations() {
 
   return (
     <>
-      <h2>Recommendations</h2>
+      <PageHead label="Nothing switches off without you" title="Approvals"
+        badge={pending.length > 0 && <span className="badge b-replay">{pending.length} waiting</span>} />
+
       {patterns.length > 0 && (
-        <div className="card" style={{ marginBottom: 16 }}>
+        <MotionCard style={{ marginBottom: 16 }}>
           <h3 style={{ marginBottom: 6 }}>Smart patterns (from history &amp; timetable)</h3>
           {patterns.map((p, i) => (
             <div key={i} style={{ padding: '4px 0', fontSize: 14 }}>
@@ -43,7 +48,7 @@ export default function Recommendations() {
               <b>{p.message}</b> <span className="muted">{p.suggestion}</span>
             </div>
           ))}
-        </div>
+        </MotionCard>
       )}
 
       {pending.length === 0 ? (
@@ -73,6 +78,37 @@ export default function Recommendations() {
             </div>
           ))}
         </div>
+      )}
+
+      {ml?.available && ml.recommendations?.length > 0 && (
+        <>
+          <h2 style={{ marginTop: 28 }}>
+            <span className="inline" style={{ gap: 8 }}>
+              <BrainCircuit size={18} /> Building-level ML recommendations
+              <span className="badge b-ai">Person 3 · {ml.model_training_building}</span>
+            </span>
+          </h2>
+          <div className="ai-note section">
+            <ShieldCheck size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>Advisory analysis from <code>analyze_building</code> (estimated opportunity, not verified savings). Device execution always requires administrator approval above.</span>
+          </div>
+          <div className="grid">
+            {ml.recommendations.map((mr, i) => (
+              <div className="card" key={`ml-${i}`}>
+                <h3>
+                  <span>#{mr.priority_rank} · {mr.rule}</span>
+                  <span className={`badge ${mr.severity === 'High' ? 'b-off' : 'b-replay'}`}>{mr.severity}</span>
+                </h3>
+                <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>{mr.when} ({mr.hours} h)</div>
+                <div className="row"><span>Excess</span><b>{mr.excess_kwh} kWh</b></div>
+                <div className="row"><span>Est. cost</span><b style={{ color: 'var(--savings)' }}>₹ {mr.est_cost_rs}</b></div>
+                <div className="row"><span>Est. CO₂</span><b>{mr.est_co2_kg} kg</b></div>
+                <p className="muted" style={{ fontSize: 12.5, marginBottom: 6 }}>{mr.reason}</p>
+                <p style={{ fontSize: 12.5, margin: 0 }}><b>Advice:</b> {mr.action}</p>
+              </div>
+            ))}
+          </div>
+        </>
       )}
 
       {done.length > 0 && (

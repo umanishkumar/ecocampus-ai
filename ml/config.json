@@ -1,0 +1,65 @@
+{
+  "building": "IIIT-Delhi Academic building (I-BLEND open dataset)",
+  "timezone": "Asia/Kolkata, timezone-naive hourly timestamps",
+  "units": "kWh per hour",
+  "forecast_features": [
+    "hour",
+    "day_of_week",
+    "month",
+    "is_weekend",
+    "day_type",
+    "lag_1",
+    "lag_2",
+    "lag_24",
+    "lag_168",
+    "rolling_mean_24",
+    "rolling_mean_168",
+    "rolling_std_24",
+    "occupancy_lag_1"
+  ],
+  "normal_features": [
+    "hour",
+    "day_of_week",
+    "month",
+    "is_weekend",
+    "day_type",
+    "occupancy_clean",
+    "lag_168",
+    "same_hour_med_7d",
+    "mean_7d_lag24"
+  ],
+  "normal_target": "ratio",
+  "scale_feature": "same_hour_med_7d",
+  "if_features": [
+    "hour",
+    "day_type",
+    "kwh_ratio",
+    "occupancy_clean"
+  ],
+  "if_threshold": -0.5852884878870763,
+  "thresholds": {
+    "night": {
+      "P05": -3.483,
+      "P95": 3.4789,
+      "P99": 9.3079
+    },
+    "nonworking": {
+      "P05": -9.7042,
+      "P95": 8.0042,
+      "P99": 15.9777
+    },
+    "workday_daytime": {
+      "P05": -5.4824,
+      "P95": 8.9861,
+      "P99": 16.0298
+    }
+  },
+  "low_occupancy_people": 20,
+  "train_period": "2013-08 to 2016-06",
+  "validation_period": "2016-07 to 2016-12",
+  "test_period": "2017",
+  "tariff_rs_per_kwh": 7.0,
+  "tariff_source": "BESCOM HT-2(c)(ii), KERC Tariff Order 2025, FY2026-27 energy charge",
+  "emission_kg_per_kwh": 0.675,
+  "emission_source": "CEA CO2 Baseline Database v22.0, weighted average"
+}

@@ -170,7 +170,9 @@ export default function DigitalTwin() {
             D-BLOCK MAIN CORRIDOR BUS
           </span>
           <span className="muted inline" style={{ gap: 6 }}>
-            {insights && <><Sun size={13} /> Outside {insights.weather.outside_c.toFixed(1)} °C (Simulated) ·</>}
+            {Number.isFinite(insights?.weather?.outside_c) && (
+              <><Sun size={13} /> Outside {insights.weather.outside_c.toFixed(1)} °C ·</>
+            )}
             Click any room to simulate device shutoff
           </span>
         </div>

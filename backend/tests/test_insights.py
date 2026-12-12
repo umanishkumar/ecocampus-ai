@@ -39,8 +39,8 @@ def test_insights_and_after_class_suggestion(monkeypatch):
         assert _post(room=2, motion=False, ac=True).status_code == 200
 
     ins = c.get("/insights").json()
-    assert ins["weather"]["outside_c"] == 25.0
-    assert ins["weather"]["simulated"] is True
+    assert ins["weather"]["outside_c"] is None
+    assert ins["weather"]["source"] in ("live", "unconfigured")
     assert ins["occupancy"]["occupied"] == 1
     assert ins["occupancy"]["empty"] == 1
     assert ins["occupancy"]["no_data"] == 3

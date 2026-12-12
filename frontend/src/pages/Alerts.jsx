@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { usePoll } from '../api.js'
-import { EmptyState, ErrorBanner, Loading } from '../Feedback.jsx'
+import { EmptyState, ErrorBanner, PageHead, Segmented, Stat, Loading } from '../Feedback.jsx'
 
 export default function Alerts() {
   const [filter, setFilter] = useState('all')
@@ -9,29 +9,23 @@ export default function Alerts() {
   if (!alerts) return <Loading text="Loading alerts…" />
 
   const visible = filter === 'all' ? alerts : alerts.filter((a) => a.status === filter)
+  const open = alerts.filter((a) => a.status === 'open').length
 
   return (
     <>
-      <div className="inline" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-        <h2 style={{ margin: 0 }}>Wastage alerts</h2>
-        <div className="inline">
-          {['all', 'open', 'resolved'].map((k) => (
-            <button
-              key={k}
-              className={`btn ${filter === k ? 'go' : 'no'}`}
-              style={{ padding: '5px 12px', fontSize: 13 }}
-              onClick={() => setFilter(k)}
-            >
-              {k[0].toUpperCase() + k.slice(1)}
-            </button>
-          ))}
-        </div>
+      <PageHead label="Equipment left running" title="Wastage alerts">
+        <Segmented label="Filter alerts" value={filter} onChange={setFilter}
+          options={[['all', 'All'], ['open', 'Open'], ['resolved', 'Resolved']]} />
+      </PageHead>
+      <div className="grid section">
+        <Stat label="open now" value={open} tone={open ? 'var(--danger)' : 'var(--savings)'} />
+        <Stat label="resolved" value={alerts.length - open} />
+        <Stat label="recorded (latest 100)" value={alerts.length} />
       </div>
-
       {visible.length === 0 ? (
         <EmptyState
           title={filter === 'all' ? 'No alerts yet' : `No ${filter} alerts`}
-          hint="Rooms are either occupied, in class, or switched off."
+          hint="An alert appears when an empty room leaves equipment running outside class."
         />
       ) : (
         <div className="card table-wrap">

@@ -1,0 +1,5 @@
+model,MAE,RMSE,R2,WAPE_%
+XGBoost,1.699,2.761,0.966,5.44
+Previous hour,2.904,5.338,0.8729,9.29
+Previous day,5.534,10.601,0.4988,17.7
+Previous week,4.419,7.621,0.741,14.14

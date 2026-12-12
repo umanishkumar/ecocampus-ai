@@ -1,7 +1,7 @@
-"""Timetable and weather inputs (SIMULATED sample CSVs in data/ - edit them freely).
-Set SC_NOW=2026-12-28T17:30 to pretend it is another time (rehearsals, tests)."""
+"""Timetable and weather context inputs."""
 import csv
 import os
+import math
 from datetime import datetime
 
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -92,5 +92,20 @@ def room_schedule(room_id):
 
 
 def outside_temp():
-    hour = now().hour
-    return next(float(r["outside_c"]) for r in _rows("weather.csv") if int(r["hour"]) == hour)
+    """Return live outside temperature when configured; never fabricate a value."""
+    url = os.environ.get("SC_WEATHER_URL")
+    if not url:
+        return None
+    import requests
+    try:
+        response = requests.get(url, timeout=2)
+        response.raise_for_status()
+        payload = response.json()
+        value = payload.get("outside_c")
+        if isinstance(value, bool):
+            return None
+        value = float(value)
+        return value if math.isfinite(value) else None
+    except Exception as exc:
+        print(f"[context] Live weather unavailable: {exc!r}")
+        return None

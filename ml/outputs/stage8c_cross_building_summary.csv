@@ -1,0 +1,3 @@
+dataset,avg_kwh_per_hour,XGBoost_MAE,XGBoost_WAPE_%,XGBoost_R2,best_baseline,best_baseline_WAPE_%,MAE_improvement_%
+"I-BLEND Academic (Delhi, India)",31.3,1.699,5.44,0.966,Previous hour,9.29,41.5
+"BDG2 Ricardo (Ottawa, Canada)",316.0,5.3,1.68,0.9827,Previous hour,2.43,31.1

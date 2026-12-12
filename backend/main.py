@@ -1,8 +1,9 @@
-"""Smart Campus (PS09) - Team D-Block - server that everything talks to.
+"""Smart Campus (PS09) - EcoCampus AI FastAPI Backend.
 Run:  uvicorn main:app --reload --host 0.0.0.0 --port 8000     then open /docs
 """
 import csv
 import io
+import json
 import math
 import os
 import pathlib
@@ -204,7 +205,7 @@ def _house_keeping(reading: dict):
         if reading["motion"] or not reading[f"{a['device']}_on"]:
             db.ex("UPDATE alerts SET status='resolved', resolved_at=? WHERE id=?", (db.now(), a["id"]))
             db.ex("UPDATE recommendations SET status='expired' WHERE alert_id=? AND status='pending'", (a["id"],))
-    # 3. new alerts from Person 3's detector (or the fake)
+    # 3. new alerts from ML wastage detector
     for alert in ig.detect_wastage(_recent_readings()):
         if alert["room_id"] != rid:
             continue
@@ -233,9 +234,9 @@ def _house_keeping(reading: dict):
         if repeat_n >= 2:
             rname = ROOMS.get(alert["room_id"], {}).get("name", f"Room {alert['room_id']}")
             extra += f" Repeat pattern: {rname} {alert['device']} left on {repeat_n} times."
-        if alert["device"] == "ac" and outside <= 24:
+        if alert["device"] == "ac" and outside is not None and outside <= 24:
             extra += " Mild weather, so a fan is enough if people return."
-        elif alert["device"] == "ac" and outside >= 27:
+        elif alert["device"] == "ac" and outside is not None and outside >= 27:
             extra += f" Warm outside ({outside} C), so idle AC wastes extra power."
         rec["reason"] += extra
         db.ex(
@@ -320,8 +321,83 @@ def post_reading(r: Reading):
          row["fan_on"], row["ac_on"], db.now()),
     )
     _last_seen["reading"] = datetime.now(timezone.utc)
-    _house_keeping(row)
+    try:
+        _house_keeping(row)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
     return {"ok": True}
+
+
+@app.post("/", dependencies=DEVICE)
+def post_legacy_reading(payload: dict | str):
+    """Compatibility endpoint for SBC scripts that still post to the server root.
+
+    Legacy Classroom payload:
+    {"classroom":"A","motion":1,"temperature":350,"occupied":1}
+    """
+    if isinstance(payload, str):
+        try:
+            parsed = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, "Legacy payload must be valid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise HTTPException(400, "Legacy payload must contain a JSON object")
+        payload = parsed
+
+    classroom = str(payload.get("classroom") or "").strip().upper()
+    classroom_rooms = {"A": 3, "B": 4}
+    room_id = payload.get("room_id")
+    if room_id is None:
+        room_id = classroom_rooms.get(classroom)
+    if room_id not in ROOMS:
+        raise HTTPException(400, "Legacy payload requires room_id or classroom A/B")
+
+    raw_temperature = payload.get("temperature")
+    if raw_temperature is None:
+        raise HTTPException(400, "Legacy payload requires temperature")
+    raw_temperature = float(raw_temperature)
+    if not math.isfinite(raw_temperature):
+        raise HTTPException(400, "Invalid temperature")
+
+    if "occupied" in payload or raw_temperature > 100:
+        temperature = round(max(0.0, min(50.0, raw_temperature * 50.0 / 1023.0)), 1)
+        raw_is_temperature_sensor_value = True
+    else:
+        temperature = raw_temperature
+        raw_is_temperature_sensor_value = False
+
+    occupied = bool(payload.get("occupied", payload.get("motion", 0)))
+
+    light_on = payload.get("light_on")
+    fan_on = payload.get("fan_on")
+    ac_on = payload.get("ac_on")
+    if light_on is None:
+        light_on = occupied
+    if fan_on is None:
+        fan_on = occupied
+    if ac_on is None:
+        ac_on = occupied and (
+            raw_temperature > 350 if raw_is_temperature_sensor_value else temperature >= 26.0
+        )
+
+    row = {
+        "room_id": int(room_id),
+        "timestamp": db.now(),
+        "temperature": temperature,
+        "motion": int(occupied),
+        "light_on": int(bool(light_on)),
+        "fan_on": int(bool(fan_on)),
+        "ac_on": int(bool(ac_on)),
+    }
+    db.ex(
+        """INSERT INTO readings(room_id,timestamp,temperature,motion,light_on,fan_on,ac_on,received_at)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (row["room_id"], row["timestamp"], row["temperature"], row["motion"],
+         row["light_on"], row["fan_on"], row["ac_on"], db.now()),
+    )
+    _last_seen["reading"] = datetime.now(timezone.utc)
+    _house_keeping(row)
+    return {"ok": True, "room_id": row["room_id"], "temperature_c": temperature}
 
 
 @app.get("/rooms")
@@ -342,10 +418,14 @@ def get_rooms():
             "wastage_count": wastage_count,
         }
         if r:
+            try:
+                kw_now = ig.room_power(r)
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc))
             item.update({
                 "temperature": r["temperature"], "motion": bool(r["motion"]),
                 "light_on": bool(r["light_on"]), "fan_on": bool(r["fan_on"]), "ac_on": bool(r["ac_on"]),
-                "kw_now": ig.room_power(r), "timestamp": r["timestamp"],
+                "kw_now": kw_now, "timestamp": r["timestamp"],
             })
         out.append(item)
     return out
@@ -377,7 +457,7 @@ def get_insights():
     return {
         "weather": {
             "outside_c": context.outside_temp(),
-            "simulated": True,
+            "source": "live" if os.environ.get("SC_WEATHER_URL") else "unconfigured",
             "time_label": context.now().strftime("%a %H:%M"),
         },
         "occupancy": {"occupied": occ, "empty": empty, "no_data": no_data, "total": len(ROOMS)},
@@ -397,7 +477,7 @@ def get_status():
     online = _pt_online()
     return {
         "source": "live" if online else "replay",
-        "source_label": "Live (Packet Tracer)" if online else "Replay (Simulated)",
+        "source_label": "Live (Packet Tracer)" if online else "I-BLEND Historical",
         "pt_online": online,
         "dry_run": SETTINGS["dry_run"],
         "mode": SETTINGS["mode"],
@@ -409,12 +489,16 @@ def get_status():
 @app.get("/forecast")
 def get_forecast():
     w = replay.window()
+    try:
+        next_hours = ig.forecast("main", 6)
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
     return {
         "source": "replay",
         "timestamps": [p["timestamp"] for p in w],
         "actual": [p["actual"] for p in w],
         "forecast": [p["forecast"] for p in w],
-        "next_hours": ig.forecast("main", 6),
+        "next_hours": next_hours,
     }
 
 
@@ -545,7 +629,10 @@ def get_commands():
 
 @app.post("/whatif")
 def post_whatif(s: Scenario):
-    return ig.what_if(s.model_dump())
+    try:
+        return ig.what_if(s.model_dump())
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc))
 
 
 @app.get("/savings")
@@ -700,13 +787,13 @@ def post_settings(s: SettingsIn):
 
 @app.get("/integrations")
 def get_integrations():
-    """Which teammate functions are real and which are still fake."""
+    """Which teammate integrations are real or unavailable."""
     return ig.STATUS
 
 
 @app.get("/integrations/details")
 def get_integrations_details():
-    """Detailed status including validation/runtime fallback errors."""
+    """Detailed status including validation/runtime errors."""
     return ig.DETAILS
 
 
@@ -719,10 +806,6 @@ def ml_analyze(payload: dict):
     if not ig.ml_loaded():
         raise HTTPException(503, "Person 3 ML artifacts are not loaded")
     try:
-        if payload.get("use_sample") and not payload.get("kwh_history"):
-            mode = payload.get("source_mode") or "historical_replay"
-            bid = payload.get("building_id") or "D-Block"
-            payload = ig.default_ml_payload(source_mode=mode, building_id=bid)
         return ig.analyze_building_ml(payload)
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, detail=str(exc))
@@ -800,7 +883,7 @@ def reload_integrations():
 
 @app.post("/admin/reset", dependencies=ADMIN)
 def admin_reset():
-    """Wipe live data between rehearsals."""
+    """Wipe stored operational data."""
     db.reset()
     chatbot.reset_sessions()
     return {"ok": True}

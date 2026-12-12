@@ -1,0 +1,3 @@
+dataset,best_baseline,XGBoost_MAE,baseline_MAE,MAE_improvement_%
+I-BLEND,Previous hour,1.699,2.904,41.49
+BDG2,Previous hour,5.3,7.69,31.08

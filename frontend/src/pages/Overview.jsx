@@ -267,6 +267,7 @@ export default function Overview({ onNavigate }) {
   const { data: recs, reload: reloadRecs } = usePoll('/recommendations', 2000)
   const { data: savings } = usePoll('/savings', 3000)
   const { data: forecast } = usePoll('/forecast', 4000)
+  const { data: integrations } = usePoll('/integrations', 10000)
 
   const [busyId, setBusyId] = useState(null)
   const [actMsg, setActMsg] = useState({})
@@ -339,9 +340,9 @@ export default function Overview({ onNavigate }) {
           </h2>
         </div>
         <div className="inline">
-          {wx && (
+          {wx && Number.isFinite(wx.outside_c) && (
             <span className="badge b-grey">
-              <Sun size={12} /> Outside · {wx.outside_c.toFixed(1)} °C (Simulated)
+              <Sun size={12} /> Outside · {wx.outside_c.toFixed(1)} °C
             </span>
           )}
           {savings && (
@@ -376,6 +377,11 @@ export default function Overview({ onNavigate }) {
               <Sparkles size={12} /> Ask bot
             </button>
           </div>
+          {integrations?.['forecast (Person 3)'] === 'real' && (
+            <div className="badge b-on" style={{ marginBottom: 8, fontSize: 11 }}>
+              XGBoost ML Connected (Person 3)
+            </div>
+          )}
           <p className="muted" style={{ fontSize: 12.5, margin: '0 0 12px' }}>
             {occ.occupied} of {occ.total} zones occupied · {openAlerts.length} open alert(s) · {pendingRecs.length} pending approval(s).
           </p>

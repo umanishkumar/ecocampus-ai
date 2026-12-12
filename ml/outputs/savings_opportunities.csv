@@ -1,0 +1,6 @@
+opportunity,kwh,evidence,pct_of_2017_use,est_cost_rs,est_co2_kg
+Eliminate detected wastage events,3168.0,Estimated: detected events vs tested baseline,1.18,22173,2138.1
+Efficiency review items (occupied hours),3671.0,Needs on-site verification; NOT counted as savings,1.36,25694,2477.6
+Reduce base load by 5%,9356.0,Illustrative scenario (assumption: 5% reduction),3.48,65492,6315.3
+Reduce base load by 10%,18712.0,Illustrative scenario (assumption: 10% reduction),6.95,130983,12630.5
+Reduce base load by 15%,28068.0,Illustrative scenario (assumption: 15% reduction),10.43,196475,18945.8

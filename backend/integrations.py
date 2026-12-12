@@ -1,18 +1,4 @@
-"""
-The five functions imported from teammates - with validation and FAKE fallbacks.
-
-Priority order for Person 3 (ML & Advice):
-1. ml/api.py (contract functions: forecast, detect_wastage, recommend)
-2. ml/person3_ml.py (Person 3 Stage 8B package + artifacts in ml/)
-3. Built-in fake fallbacks if neither is available or on runtime error.
-
-Person 4 (Energy):
-1. energy/api.py (room_power, what_if)
-2. Built-in fake fallbacks.
-
-Open GET /integrations to see which are real vs fake, and POST /api/ml/analyze
-for Person 3's full building-level Stage 8B inference pipeline.
-"""
+"""Validated integrations for Person 3 ML/advice and Person 4 energy modules."""
 import importlib
 import math
 import pathlib
@@ -27,79 +13,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ML_DIR) not in sys.path:
     sys.path.insert(0, str(ML_DIR))
-
-
-# ---------------------------------------------------------------- fakes
-def _fake_forecast(building: str, hours: int):
-    """Expected kWh for each of the next `hours` hours."""
-    import replay
-    seen = replay.window()
-    last = datetime.fromisoformat(seen[-1]["timestamp"])
-    history = [p for p in replay.DATA if p["timestamp"] <= seen[-1]["timestamp"]]
-    out = []
-    for i in range(1, hours + 1):
-        hour = (last + timedelta(hours=i)).hour
-        same = [p["actual"] for p in history if datetime.fromisoformat(p["timestamp"]).hour == hour]
-        out.append(round(sum(same) / len(same), 2))
-    return out
-
-
-def _fake_detect_wastage(readings: list):
-    """Alert when a room had no motion in its last 3 readings but a device is on."""
-    by_room = {}
-    for r in readings:
-        by_room.setdefault(r["room_id"], []).append(r)
-    alerts = []
-    for room_id, rs in by_room.items():
-        last3 = rs[-3:]
-        if len(last3) < 3 or any(x["motion"] for x in last3):
-            continue
-        latest = last3[-1]
-        name = ROOMS.get(room_id, {}).get("name", f"Room {room_id}")
-        for dev in ("ac", "fan", "light"):
-            if latest.get(f"{dev}_on"):
-                alerts.append({
-                    "room_id": room_id,
-                    "device": dev,
-                    "type": "empty_room_device_on",
-                    "message": f"{name}: {dev.upper()} is on but the room has been empty for 3 readings",
-                })
-    return alerts
-
-
-def _fake_recommend(alert: dict):
-    kw = DEVICE_KW.get(alert["device"], 0.1)
-    hours = min(2.0, alert.get("free_hours", 2.0))
-    kwh = round(kw * hours, 3)
-    return {
-        "action": "off",
-        "kwh": kwh,
-        "rupees": round(kwh * TARIFF_RS_PER_KWH, 2),
-        "co2": round(kwh * CO2_KG_PER_KWH, 3),
-        "reason": f"No motion detected; {alert['device']} draws about {kw} kW. "
-                  f"Switching off saves about {kwh} kWh over the next {hours} hours.",
-    }
-
-
-def _fake_room_power(reading: dict):
-    return round(sum(DEVICE_KW[d] for d in ("light", "fan", "ac") if reading.get(f"{d}_on")), 3)
-
-
-def _fake_what_if(scenario: dict):
-    """scenario = {"target": "labs"|"classrooms"|"all", "off_hour": 17}"""
-    target = scenario.get("target", "all")
-    off_hour = int(scenario.get("off_hour", 17))
-    wanted = {"labs": "lab", "classrooms": "classroom"}.get(target)
-    n = sum(1 for r in ROOMS.values() if wanted is None or r["type"] == wanted)
-    idle_kw = 2.0
-    base = n * idle_kw * 8
-    new = n * idle_kw * max(0, off_hour - 13)
-
-    def pack(k):
-        return {"kwh": round(k, 2), "rupees": round(k * TARIFF_RS_PER_KWH, 2),
-                "co2": round(k * CO2_KG_PER_KWH, 2)}
-
-    return {"baseline": pack(base), "new": pack(new), "rooms": n, "scenario": scenario}
 
 
 # ---------------------------------------------------------------- validators
@@ -191,6 +104,44 @@ _P3_ART = None
 _P3_DATA = None
 
 
+def _core_detect_wastage(readings: list):
+    """Detect empty-room device use from verified readings."""
+    by_room = {}
+    for reading in readings:
+        by_room.setdefault(reading["room_id"], []).append(reading)
+    alerts = []
+    for room_id, room_readings in by_room.items():
+        last3 = room_readings[-3:]
+        if len(last3) < 3 or any(reading["motion"] for reading in last3):
+            continue
+        latest = last3[-1]
+        name = ROOMS.get(room_id, {}).get("name", f"Room {room_id}")
+        for device in DEVICES:
+            if latest.get(f"{device}_on"):
+                alerts.append({
+                    "room_id": room_id,
+                    "device": device,
+                    "type": "empty_room_device_on",
+                    "message": f"{name}: {device.upper()} is on but the room has been empty for 3 readings",
+                })
+    return alerts
+
+
+def _core_recommend(alert: dict):
+    """Build a recommendation from observed device state and configured ratings."""
+    kw = DEVICE_KW.get(alert["device"], 0.1)
+    hours = min(2.0, alert.get("free_hours", 2.0))
+    kwh = round(kw * hours, 3)
+    return {
+        "action": "off",
+        "kwh": kwh,
+        "rupees": round(kwh * TARIFF_RS_PER_KWH, 2),
+        "co2": round(kwh * CO2_KG_PER_KWH, 3),
+        "reason": f"No motion detected; {alert['device']} draws about {kw} kW. "
+                  f"Switching off saves about {kwh} kWh over the next {hours} hours.",
+    }
+
+
 def _init_person3():
     """Load Person 3's ml/person3_ml.py and artifacts if present."""
     global _P3, _P3_ART, _P3_DATA
@@ -210,7 +161,7 @@ def _init_person3():
         _P3_DATA = {"cal": cal, "df": df}
         return True
     except Exception as e:
-        print(f"[integrations] ml/person3_ml.py failed to load ({e!r}); using fake")
+        print(f"[integrations] ml/person3_ml.py failed to load ({e!r})")
         _P3 = _P3_ART = _P3_DATA = None
         return False
 
@@ -255,7 +206,24 @@ def _p3_forecast(building: str, hours: int):
 
 def _p3_detect_wastage(readings: list):
     """Room-level wastage detection backed by Person 3's empty-room rules + model config."""
-    alerts = _fake_detect_wastage(readings)
+    by_room = {}
+    for reading in readings:
+        by_room.setdefault(reading["room_id"], []).append(reading)
+    alerts = []
+    for room_id, room_readings in by_room.items():
+        last3 = room_readings[-3:]
+        if len(last3) < 3 or any(reading["motion"] for reading in last3):
+            continue
+        latest = last3[-1]
+        name = ROOMS.get(room_id, {}).get("name", f"Room {room_id}")
+        for device in DEVICES:
+            if latest.get(f"{device}_on"):
+                alerts.append({
+                    "room_id": room_id,
+                    "device": device,
+                    "type": "empty_room_device_on",
+                    "message": f"{name}: {device.upper()} is on but the room has been empty for 3 readings",
+                })
     hr = datetime.now().hour
     ctx = "after_hours" if (hr < 7 or hr >= 20) else "empty_room_device_on"
     for a in alerts:
@@ -332,9 +300,9 @@ def _copy_args(args):
     return copied
 
 
-def _load(label: str, module: str, name: str, fake, validator, p3_adapter=None):
+def _load(label: str, module: str, name: str, validator, p3_adapter=None):
     fn = None
-    source_kind = "fake"
+    source_kind = "unavailable"
     import_err = None
 
     try:
@@ -346,16 +314,23 @@ def _load(label: str, module: str, name: str, fake, validator, p3_adapter=None):
     except Exception as e:
         if not isinstance(e, (ModuleNotFoundError, AttributeError)):
             import_err = repr(e)
-            print(f"[integrations] {module}.{name} failed to import ({import_err}); trying fallback")
-        if p3_adapter is not None and _P3_ART is not None:
+            print(f"[integrations] {module}.{name} failed to import ({import_err})")
+        if p3_adapter is not None and (
+            p3_adapter in (_core_detect_wastage, _core_recommend)
+            or _P3_ART is not None
+        ):
             fn = p3_adapter
             source_kind = "real"
 
     if fn is None:
-        DETAILS[label] = {"status": "fake", "last_error": import_err, "fallbacks": 0}
-        return fake, "fake"
+        DETAILS[label] = {"status": "unavailable", "last_error": import_err, "fallbacks": 0}
 
-    DETAILS[label] = {"status": source_kind, "last_error": None, "fallbacks": 0}
+        def unavailable(*args, **kwargs):
+            raise RuntimeError(f"{label} integration is unavailable")
+
+        return unavailable, "unavailable"
+
+    DETAILS[label] = {"status": source_kind, "last_error": None, "errors": 0}
 
     def safe_fn(*args, **kwargs):
         try:
@@ -363,9 +338,9 @@ def _load(label: str, module: str, name: str, fake, validator, p3_adapter=None):
             return validator(res, *args)
         except Exception as e:
             DETAILS[label]["last_error"] = repr(e)
-            DETAILS[label]["fallbacks"] += 1
-            print(f"[integrations] {label} runtime/output error ({e!r}); using fake")
-            return fake(*args, **kwargs)
+            DETAILS[label]["errors"] = DETAILS[label].get("errors", 0) + 1
+            print(f"[integrations] {label} runtime/output error ({e!r})")
+            raise RuntimeError(f"{label} integration failed: {e}") from e
 
     return safe_fn, source_kind
 
@@ -380,18 +355,18 @@ def reload():
             except Exception:
                 pass
     _init_person3()
-    forecast, s1 = _load("forecast (Person 3)", "ml.api", "forecast", _fake_forecast, _val_forecast, _p3_forecast)
-    detect_wastage, s2 = _load("detect_wastage (Person 3)", "ml.api", "detect_wastage", _fake_detect_wastage, _val_detect_wastage, _p3_detect_wastage)
-    recommend, s3 = _load("recommend (Person 3)", "ml.api", "recommend", _fake_recommend, _val_recommend, _p3_recommend)
-    room_power, s4 = _load("room_power (Person 4)", "energy.api", "room_power", _fake_room_power, _val_room_power)
-    what_if, s5 = _load("what_if (Person 4)", "energy.api", "what_if", _fake_what_if, _val_what_if)
+    forecast, s1 = _load("forecast", "ml.api", "forecast", _val_forecast, _p3_forecast)
+    detect_wastage, s2 = _load("detect_wastage", "ml.api", "detect_wastage", _val_detect_wastage, _core_detect_wastage)
+    recommend, s3 = _load("recommend", "ml.api", "recommend", _val_recommend, _core_recommend)
+    room_power, s4 = _load("room_power", "energy.api", "room_power", _val_room_power)
+    what_if, s5 = _load("what_if", "energy.api", "what_if", _val_what_if)
     STATUS.clear()
     STATUS.update({
-        "forecast (Person 3)": s1,
-        "detect_wastage (Person 3)": s2,
-        "recommend (Person 3)": s3,
-        "room_power (Person 4)": s4,
-        "what_if (Person 4)": s5,
+        "forecast": s1,
+        "detect_wastage": s2,
+        "recommend": s3,
+        "room_power": s4,
+        "what_if": s5,
     })
     return STATUS
 

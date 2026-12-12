@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { EmptyState } from '../Feedback.jsx'
+import { usePoll } from '../api.js'
+import { EmptyState, PageHead } from '../Feedback.jsx'
 
 // Person 1: drop your screenshots into frontend/public/network/ with these names
 // (or edit this list). Images that don't exist yet are simply hidden.
@@ -25,31 +26,40 @@ function Shot({ file, caption, onFail }) {
   )
 }
 
+const STEPS = [
+  ['Room board reports', 'Motion, temperature and light, fan and AC states, every few seconds.'],
+  ['Server checks', 'Stores the reading and compares it with the timetable and weather.'],
+  ['Admin approves', 'The server re-checks motion before any command is released.'],
+  ['Board switches off', 'The next reading confirms it and the saving is recorded.'],
+]
+
 export default function Network() {
+  const { data: status } = usePoll('/status', 3000)
   const [failed, setFailed] = useState({})
-  const markFail = (file) => setFailed((f) => (f[file] ? f : { ...f, [file]: true }))
+  const markFail = (file) => setFailed((f) => ({ ...f, [file]: true }))
   const noneLoaded = Object.keys(failed).length >= SHOTS.length
 
   return (
     <>
-      <h2>Network (Cisco Packet Tracer)</h2>
-      <div className="card" style={{ marginBottom: 14 }}>
-        <p style={{ marginTop: 0 }}>
-          Each room has a microcontroller board with a motion sensor, a temperature sensor and
-          switches for the light, fan and AC. A board sends one reading to the server every few
-          seconds. The server stores it, checks for wastage and shows it here. When an admin clicks
-          <b> Approve</b>, the server re-checks motion and sends an on/off command back; the next reading confirms it.
-        </p>
-        <p className="muted" style={{ marginBottom: 0 }}>
-          Only counts and device states travel over the network: no names, cameras or personal data.
-        </p>
-        {SHOTS.map((s) => <Shot key={s.file} {...s} onFail={markFail} />)}
-      </div>
-      {noneLoaded && (
-        <EmptyState
-          title="No Packet Tracer screenshots added yet"
-          hint="Person 1 can drop topology.png, sensors.png, and command-proof.png into frontend/public/network/ when ready."
-        />
+      <PageHead label="Cisco Packet Tracer" title="Network"
+        badge={status && <span className={`badge ${status.pt_online ? 'b-on' : 'b-off'}`}>{status.pt_online ? 'Online' : 'Offline'}</span>}>
+        {status && <span className="badge b-grey">Delivery: {status.mode}</span>}
+      </PageHead>
+      <ol className="flow section">
+        {STEPS.map(([title, body], i) => (
+          <li className="card" key={title}>
+            <span className="flow-num">{i + 1}</span>
+            <strong>{title}</strong>
+            <p className="muted">{body}</p>
+          </li>
+        ))}
+      </ol>
+      <p className="muted">Only counts and device states travel over the network: no names, cameras or personal data.</p>
+      {noneLoaded ? (
+        <EmptyState title="No Packet Tracer screenshots yet"
+          hint="Add topology.png, sensors.png and command-proof.png to frontend/public/network/, then rebuild." />
+      ) : (
+        <div className="split-grid">{SHOTS.map((s) => <Shot key={s.file} {...s} onFail={markFail} />)}</div>
       )}
     </>
   )

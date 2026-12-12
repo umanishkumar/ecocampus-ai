@@ -1,4 +1,4 @@
-"""SQLite helpers. One small connection per call - plenty for a demo."""
+"""SQLite helpers."""
 import os
 import sqlite3
 from datetime import datetime, timezone

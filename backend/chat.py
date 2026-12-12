@@ -180,7 +180,10 @@ def _facts() -> str:
         parts.append("No live readings yet.")
 
     outside = context.outside_temp()
-    parts.append(f"Outside temperature is {outside} C.")
+    if outside is not None:
+        parts.append(f"Outside temperature is {outside} C.")
+    else:
+        parts.append("Outside temperature is not configured.")
 
     alerts = db.q("SELECT message FROM alerts WHERE status='open' ORDER BY id DESC")
     if alerts:
@@ -403,15 +406,23 @@ def answer(message: str, session_id: str = "default", history: list[dict] | None
     elif _has_any(tokens, norm, ("weather", "outside")):
         intent = "weather"
         outside = context.outside_temp()
-        text = f"Outside temperature right now is {outside} C."
+        text = (
+            f"Outside temperature right now is {outside} C."
+            if outside is not None
+            else "I do not have live outside temperature data."
+        )
         data = {"outside_c": outside}
 
     # 9. Forecast
     elif _has_any(tokens, norm, ("forecast", "predict", "expected")):
         intent = "forecast"
-        nxt = ig.forecast("main", 6)
-        text = "Expected energy over the next 6 hours: " + ", ".join(f"{v} kWh" for v in nxt) + "."
-        data = {"next_hours": nxt}
+        try:
+            nxt = ig.forecast("main", 6)
+            text = "Expected energy over the next 6 hours: " + ", ".join(f"{v} kWh" for v in nxt) + "."
+            data = {"next_hours": nxt}
+        except RuntimeError:
+            text = "I do not have an available energy forecast integration."
+            data = {"next_hours": None}
 
     # 9b. Equipment running hours / runtime
     elif _has_any(tokens, norm, ("runtime", "running", "hours")) and "library" not in tokens:

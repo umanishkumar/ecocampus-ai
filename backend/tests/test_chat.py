@@ -49,11 +49,11 @@ def test_20_real_questions_offline_fallback(monkeypatch):
         ("any recomendations for me?", ("Lab 2", "Saves")),
         ("How much have we saved?", ("0", "confirmed")),
         ("hw mch money savd?", ("0", "saved")),
-        ("What if we switch off labs at 5 pm?", ("labs", "17:00", "32")),
-        ("And at 6 pm?", ("labs", "18:00", "32")),
+        ("What if we switch off labs at 5 pm?", ("labs", "17:00", "kwh", "saves")),
+        ("And at 6 pm?", ("labs", "18:00", "kwh", "saves")),
         ("When is the next class in Lab 2?", ("Lab 2",)),
-        ("What is the outside temperature?", ("27.2", "C")),
-        ("What is the energy forecast for the next few hours?", ("kWh",)),
+        ("What is the outside temperature?", ("do not have",)),
+        ("What is the energy forecast for the next few hours?", ("do not have",)),
         ("How many students are in Lab 2?", ("do not have that data",)),
     ]
     assert len(cases) == 20

@@ -1,0 +1,9 @@
+dataset,model,MAE,RMSE,WAPE_%,R2
+"I-BLEND — Delhi, India",XGBoost,1.699,2.761,5.44,0.966
+"I-BLEND — Delhi, India",Previous hour,2.904,5.338,9.29,0.8729
+"I-BLEND — Delhi, India",Previous day,5.534,10.601,17.7,0.4988
+"I-BLEND — Delhi, India",Previous week,4.419,7.621,14.14,0.741
+"BDG2 Ricardo — Ottawa, Canada",XGBoost,5.3,7.281,1.68,0.9827
+"BDG2 Ricardo — Ottawa, Canada",Previous hour,7.69,12.474,2.43,0.9491
+"BDG2 Ricardo — Ottawa, Canada",Previous day,22.189,38.638,7.02,0.512
+"BDG2 Ricardo — Ottawa, Canada",Previous week,15.81,23.558,5.0,0.8186

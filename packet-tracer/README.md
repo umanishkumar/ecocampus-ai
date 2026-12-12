@@ -6,6 +6,7 @@ Dashboard "Network" page: copy screenshots into `frontend/public/network/` named
 
 ## What your board must do
 1. Every 2-5 s per room send the reading JSON to `POST http://<server-ip>:8000/reading`.
+   Use `room_id` 3 for Classroom 1. `classroom: "A"` is not a backend field.
 2. Every 2-3 s call `GET http://<server-ip>:8000/command/next?room=<id>` and obey the returned
    `{"device","action"}`, then the next reading will show the new state.
 

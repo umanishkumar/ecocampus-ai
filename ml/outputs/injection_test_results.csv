@@ -1,0 +1,7 @@
+injected_kWh,scenario,hours_detected_%,days_alerted_%,wastage_alert_rate_other_hours_%
+5,Night 00-06,55.0,60.0,3.5
+5,Non-working day 10-17,32.9,40.0,3.4
+10,Night 00-06,100.0,100.0,3.5
+10,Non-working day 10-17,45.7,70.0,3.4
+15,Night 00-06,100.0,100.0,3.5
+15,Non-working day 10-17,82.9,90.0,3.4
