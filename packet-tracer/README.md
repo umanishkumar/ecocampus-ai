@@ -1,75 +1,45 @@
-# Cisco Packet Tracer SBC integration
+# Cisco Packet Tracer SBC Integration (6-Classroom EcoCampus AI)
 
-The five SBCs in `coder.pkt` can send readings to the running FastAPI app and
-receive approved device commands through `POST /packet-tracer/reading`.
-`sbc_smart_campus.py` is the Packet Tracer SBC program to copy into each board.
+Each classroom in `coder.pkt` runs its own `SBC-PT` connected to `2960-24TT Switch0` and wired to its classroom IoT devices:
+- `D1` → Light
+- `D2` → Fan
+- `D3` → Air Conditioner
+- `D4` → Temperature Sensor
+- `D5` → Motion Detector (optional manual override; timetable drives occupancy automatically)
 
-## Connect the SBCs
+## Classroom Mapping
 
-1. Start the app with `run.bat` (or start Uvicorn from `backend/` on port 8000)
-   and leave command delivery in polling mode (the default). Do not run the
-   reference `server.py` at the same time; it is a separate test-only server
-   that always replies `AC_AUTO`.
-2. Find the Windows host's reachable IPv4 address with `ipconfig`. In Packet
-   Tracer 9.0.1, enable **Options > Preferences > Miscellaneous > Enable
-   External Network Access from All Script Modules and Device Scripts** and
-   use Realtime mode.
-3. In `sbc_smart_campus.py`, set `BACKEND_URL` to
-   `http://<host-ip>:8000/packet-tracer/reading` and set `CLASSROOM_ID` to the
-   board's letter (`A` through `E`). Use the host's LAN address, not
-   `localhost` or `127.0.0.1`.
-4. Copy the program to each SBC and run it. Preserve the existing pin mapping:
-   motion D5, temperature A0/D4, light D1, fan D2, and AC D3. Permit inbound
-   TCP 8000 on the host firewall for the trusted demo network.
+| Classroom Code | Room ID | Dashboard Name | Timetable Slot | Scheduled Students |
+|---|---:|---|---|---:|
+| `LAB01` | 1 | Lab 1 | `09:00–12:00` | 42 |
+| `C102` | 2 | Lab 2 | `09:00–11:00` | 40 |
+| `C101` | 3 | Classroom 1 | `09:00–10:00` | 50 |
+| `C103` | 4 | Classroom 2 | `10:00–11:00` | 35 |
+| `LIB01` | 5 | Library | `09:00–13:00` | 20 |
+| `C104` | 6 | Classroom 4 | `11:00–12:00` | 45 |
 
-Each board posts its latest sensor and actuator state every five seconds. The
-adapter maps A-E to app room IDs 1-5, uses `occupied` for the safety motion
-check, and converts the raw temperature using the handoff's approximate
-`(raw - 261) / 15.64` calibration. That estimate is not validated; temperature
-must not be treated as calibrated. The app's command safety checks rely on
-occupancy and reading freshness, not this temperature estimate.
+## Step-by-Step Setup in Packet Tracer
 
-When a room is occupied, the SBC's local policy turns on the lights and fan and
-applies its raw-temperature AC threshold. When it becomes empty, device states
-are held so the app can detect wastage. Only an administrator-approved command
-can then switch a device off. The next reading confirms the state change and
-updates savings. When motion returns, the SBC resumes local automatic control.
+1. **Start the FastAPI backend** with `run.bat` (or `uvicorn main:app --host 0.0.0.0 --port 8000` from `backend/`).
+2. **Find your host LAN IPv4 address** using `ipconfig` (do not use `localhost` or `127.0.0.1` inside Packet Tracer).
+3. **Enable External Network Access** in Packet Tracer:
+   `Options > Preferences > Miscellaneous > Enable External Network Access from All Script Modules and Device Scripts`.
+4. **Add/Verify the 6th SBC in `coder.pkt`**:
+   - Existing 5 SBCs (`SBCA`–`SBCE`) map to `LAB01`, `C102`, `C101`, `C103`, `LIB01`.
+   - For `C104`, add a 6th `SBC-PT` (`SBC_C104`) wired to `Switch0` (FastEthernet) and to its own `Light` (`D1`), `Fan` (`D2`), `Air Conditioner` (`D3`), `Temperature Sensor` (`D4`), and `Motion Detector` (`D5`). Ensure its Ethernet interface has a valid IP on the same subnet (via DHCP or static IP).
+5. **Deploy [`classroom_sensor.py`](classroom_sensor.py) onto each SBC**:
+   - Open the SBC → **Programming** tab → create/edit `main.py` and paste `classroom_sensor.py`.
+   - Set `BACKEND_HOST = "http://<host-ip>:8000"`.
+   - Set `CLASSROOM_CODE` to `"C101"`, `"C102"`, `"C103"`, `"C104"`, `"LAB01"`, or `"LIB01"`.
+   - Set `TIMETABLE_MODE`:
+     - `"realtime"` for wall-clock `09:00–13:00` scheduling.
+     - `"demo_cycle"` to fast-forward `08:55–13:10` (1 simulated minute per second) at any time of day.
+     - `"fixed"` (e.g., `FIXED_HHMM = "09:30"`) to hold a specific time slot.
+   - Start with `C101` and `C102` (2-classroom prototype), then start `C103`, `C104`, `LAB01`, and `LIB01`.
 
-The POST response is plain text: `OK` when there is no command, or
-`LIGHT_OFF`, `FAN_OFF`, `AC_OFF` for an approved off command. The corresponding
-`*_AUTO` token clears that device's forced-off state. The board ignores
-unrecognized responses.
+## Two-Way Communication Endpoints
 
-## Data mapping
-
-| Packet Tracer classroom | App room ID |
-|---|---:|
-| A | 1 |
-| B | 2 |
-| C | 3 |
-| D | 4 |
-| E | 5 |
-
-The app's room labels come from `backend/config.py`; change them there if the
-dashboard should display the Packet Tracer classroom names.
-
-## Verify the full loop
-
-1. Confirm all five SBCs repeatedly log successful POST responses and the app
-   header reports **Live (Packet Tracer)**.
-2. Leave a device on after the room becomes empty until the app shows an alert
-   and recommendation.
-3. Approve the recommendation in the dashboard. The matching SBC receives the
-   corresponding `*_OFF` response.
-4. Confirm the next SBC reading reports that device off and the app records the
-   saving as confirmed.
-
-The app's existing safety checks still apply: approvals require a fresh empty
-room reading, command delivery re-checks occupancy and freshness, and queued
-commands expire. Keep the demo server on a trusted network; do not expose port
-8000 directly to the public internet. The included SBC program does not add an
-`X-Device-Key` header, so leave `DEVICE_KEY` unset for this isolated demo unless
-you extend the Packet Tracer HTTP client to send that header.
-
-For the standard JSON board API, safety rules, and authentication contract, see
-[`../docs/CONTRACT.md`](../docs/CONTRACT.md).
+- **Packet Tracer → FastAPI**: `POST /reading` every 5s (and immediately on state transitions or manual toggles) with `room_id`, `temperature`, `motion`, `occupancy_count`, `light_on`, `fan_on`, `ac_on`.
+- **FastAPI → Packet Tracer**:
+  - Direct control: `POST /command` with `{"room_id": "C101", "device_id": "FAN_C101", "device_type": "fan", "command": "ON"}` (`ON`, `OFF`, or `AUTO`).
+  - SBC polling: `GET /command/next?room=C101` every 2s (using a separate `RealHTTPClient`), followed by `POST /command/ack`.
