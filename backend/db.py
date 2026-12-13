@@ -12,11 +12,13 @@ CREATE TABLE IF NOT EXISTS readings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id INTEGER, timestamp TEXT, temperature REAL,
   motion INTEGER, light_on INTEGER, fan_on INTEGER, ac_on INTEGER,
+  occupancy_count INTEGER DEFAULT 0,
   received_at TEXT
 );
 CREATE TABLE IF NOT EXISTS commands (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id INTEGER, device TEXT, action TEXT,
+  device_id TEXT, ack_status TEXT,
   status TEXT,            -- queued | sent | failed | dry_run | refused
   approved_by TEXT, recommendation_id INTEGER, detail TEXT, created_at TEXT
 );
@@ -58,6 +60,14 @@ def _conn():
 def init():
     with _conn() as c:
         c.executescript(SCHEMA)
+        r_cols = {r["name"] for r in c.execute("PRAGMA table_info(readings)").fetchall()}
+        if "occupancy_count" not in r_cols:
+            c.execute("ALTER TABLE readings ADD COLUMN occupancy_count INTEGER DEFAULT 0")
+        c_cols = {r["name"] for r in c.execute("PRAGMA table_info(commands)").fetchall()}
+        if "device_id" not in c_cols:
+            c.execute("ALTER TABLE commands ADD COLUMN device_id TEXT")
+        if "ack_status" not in c_cols:
+            c.execute("ALTER TABLE commands ADD COLUMN ack_status TEXT")
 
 
 def q(sql, params=()):

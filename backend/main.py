@@ -12,11 +12,11 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import requests
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 import chat as chatbot
 import context
@@ -32,6 +32,8 @@ from config import (
     MAX_READING_AGE_SECONDS,
     ROOMS,
     TARIFF_RS_PER_KWH,
+    resolve_room_id,
+    room_code,
 )
 
 app = FastAPI(title="Smart Campus API", version="1.0")
@@ -56,25 +58,46 @@ def _pt_online():
     return bool(ages) and min(ages) < LIVE_TIMEOUT_SECONDS
 
 
+def _parse_pt_json_body(value):
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON body must be an object")
+        return parsed
+    return value
+
+
 # --------------------------------------------------------------- models
 class Reading(BaseModel):
-    room_id: int
+    room_id: int | str
     timestamp: str | None = None
     temperature: float
     motion: bool
     light_on: bool
     fan_on: bool
     ac_on: bool
+    occupancy_count: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_str_body(cls, value):
+        return _parse_pt_json_body(value)
 
 
 class PacketTracerReading(BaseModel):
-    classroom: Literal["A", "B", "C", "D", "E"]
+    classroom: str
     motion: int = Field(ge=0, le=1023)
     temperature: int = Field(ge=0, le=1023)
     occupied: bool
     light_on: bool
     fan_on: bool
     ac_on: bool
+    occupancy_count: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_str_body(cls, value):
+        return _parse_pt_json_body(value)
 
     @field_validator("occupied", "light_on", "fan_on", "ac_on", mode="before")
     @classmethod
@@ -84,6 +107,28 @@ class PacketTracerReading(BaseModel):
         if isinstance(value, int) and value in (0, 1):
             return bool(value)
         raise ValueError("must be a boolean or 0/1")
+
+
+class DeviceCommandIn(BaseModel):
+    room_id: int | str
+    device_id: str | None = None
+    device_type: str | None = None
+    device: str | None = None
+    command: str | None = None
+    action: str | None = None
+    timestamp: str | None = None
+    requested_by: str = "operator"
+
+
+class CommandAckIn(BaseModel):
+    command_id: int
+    status: Literal["executed", "failed"] = "executed"
+    detail: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_str_body(cls, value):
+        return _parse_pt_json_body(value)
 
 
 class Approval(BaseModel):
@@ -298,11 +343,11 @@ def _expire_old_commands():
                       (c["recommendation_id"],))
 
 
-def _log_command(room_id, device, action, status, who, rec_id, detail=""):
+def _log_command(room_id, device, action, status, who, rec_id, detail="", device_id=None, ack_status=None):
     return db.ex(
-        """INSERT INTO commands(room_id,device,action,status,approved_by,recommendation_id,detail,created_at)
-           VALUES(?,?,?,?,?,?,?,?)""",
-        (room_id, device, action, status, who, rec_id, detail, db.now()),
+        """INSERT INTO commands(room_id,device,action,device_id,ack_status,status,approved_by,recommendation_id,detail,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        (room_id, device, action, device_id, ack_status, status, who, rec_id, detail, db.now()),
     )
 
 
@@ -324,29 +369,55 @@ ADMIN = [Depends(require_admin)]
 DEVICE = [Depends(require_device)]
 
 
+async def _read_json_request(request: Request) -> dict:
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(422, "Empty request body")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        if isinstance(parsed, str):
+            parsed = json.loads(parsed)
+    except Exception as exc:
+        raise HTTPException(422, f"Invalid JSON body: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(422, "JSON body must be an object")
+    return parsed
+
+
 # --------------------------------------------------------------- endpoints
 @app.post("/reading", dependencies=DEVICE)
-def post_reading(r: Reading):
-    if r.room_id not in ROOMS:
+async def post_reading(request: Request):
+    data = await _read_json_request(request)
+    return _handle_reading(Reading.model_validate(data))
+
+
+def _handle_reading(r: Reading):
+    rid = resolve_room_id(r.room_id)
+    if rid is None:
         raise HTTPException(400, f"Unknown room_id {r.room_id}")
     if not math.isfinite(r.temperature):
         raise HTTPException(400, "Invalid temperature")
     row = r.model_dump()
+    row["room_id"] = rid
     row["timestamp"] = row["timestamp"] or db.now()
+    occ_count = row.get("occupancy_count")
+    if occ_count is None:
+        occ_count = 1 if r.motion else 0
+    row["occupancy_count"] = max(0, int(occ_count))
     for k in ("motion", "light_on", "fan_on", "ac_on"):
         row[k] = int(row[k])
     db.ex(
-        """INSERT INTO readings(room_id,timestamp,temperature,motion,light_on,fan_on,ac_on,received_at)
-           VALUES(?,?,?,?,?,?,?,?)""",
+        """INSERT INTO readings(room_id,timestamp,temperature,motion,light_on,fan_on,ac_on,occupancy_count,received_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
         (row["room_id"], row["timestamp"], row["temperature"], row["motion"], row["light_on"],
-         row["fan_on"], row["ac_on"], db.now()),
+         row["fan_on"], row["ac_on"], row["occupancy_count"], db.now()),
     )
     _last_seen["reading"] = datetime.now(timezone.utc)
     try:
         _house_keeping(row)
     except RuntimeError as exc:
         raise HTTPException(503, str(exc))
-    return {"ok": True}
+    return {"ok": True, "room_id": rid, "room_code": room_code(rid)}
 
 
 @app.post("/", dependencies=DEVICE)
@@ -422,16 +493,20 @@ def post_legacy_reading(payload: dict | str):
 
 
 @app.post("/packet-tracer/reading", dependencies=DEVICE)
-def post_packet_tracer_reading(r: PacketTracerReading):
-    room_id = ord(r.classroom) - ord("A") + 1
+async def post_packet_tracer_reading(request: Request):
+    r = PacketTracerReading.model_validate(await _read_json_request(request))
+    room_id = resolve_room_id(r.classroom)
+    if room_id is None:
+        raise HTTPException(400, f"Unknown classroom {r.classroom}")
     temperature_c = round((r.temperature - 261) / 15.64, 1)
-    post_reading(Reading(
+    _handle_reading(Reading(
         room_id=room_id,
         temperature=temperature_c,
         motion=r.occupied,
         light_on=r.light_on,
         fan_on=r.fan_on,
         ac_on=r.ac_on,
+        occupancy_count=r.occupancy_count if r.occupancy_count is not None else (1 if r.occupied else 0),
     ))
 
     command = command_next(room=room_id)["command"]
@@ -440,11 +515,14 @@ def post_packet_tracer_reading(r: PacketTracerReading):
 
     token = {
         ("light", "off"): "LIGHT_OFF",
-        ("light", "on"): "LIGHT_AUTO",
+        ("light", "on"): "LIGHT_ON",
+        ("light", "auto"): "LIGHT_AUTO",
         ("fan", "off"): "FAN_OFF",
-        ("fan", "on"): "FAN_AUTO",
+        ("fan", "on"): "FAN_ON",
+        ("fan", "auto"): "FAN_AUTO",
         ("ac", "off"): "AC_OFF",
-        ("ac", "on"): "AC_AUTO",
+        ("ac", "on"): "AC_ON",
+        ("ac", "auto"): "AC_AUTO",
     }[(command["device"], command["action"])]
     return PlainTextResponse(token)
 
@@ -459,7 +537,7 @@ def get_rooms():
         hrs = _running_hours(rid)
         wastage_count = db.one("SELECT COUNT(*) n FROM alerts WHERE room_id=?", (rid,))["n"]
         item = {
-            "room_id": rid, "name": meta["name"], "type": meta["type"],
+            "room_id": rid, "room_code": room_code(rid), "name": meta["name"], "type": meta["type"],
             "has_data": r is not None,
             "schedule": {"busy": busy, "free_hours": free_hours, "note": note, "after_class": after},
             "running_hours": hrs["total"],
@@ -473,6 +551,7 @@ def get_rooms():
                 raise HTTPException(503, str(exc))
             item.update({
                 "temperature": r["temperature"], "motion": bool(r["motion"]),
+                "occupancy_count": r.get("occupancy_count") if r.get("occupancy_count") is not None else (1 if r["motion"] else 0),
                 "light_on": bool(r["light_on"]), "fan_on": bool(r["fan_on"]), "ac_on": bool(r["ac_on"]),
                 "kw_now": kw_now, "timestamp": r["timestamp"],
             })
@@ -636,27 +715,102 @@ def reject(r: Rejection):
     return {"ok": True}
 
 
+@app.post("/command", dependencies=ADMIN)
+def post_device_command(cmd_in: DeviceCommandIn):
+    """Direct two-way control command for any room/device (ON, OFF, AUTO)."""
+    rid = resolve_room_id(cmd_in.room_id)
+    if rid is None:
+        raise HTTPException(400, f"Unknown room_id {cmd_in.room_id}")
+
+    dev = (cmd_in.device_type or cmd_in.device or "").strip().lower()
+    if dev not in DEVICES:
+        raise HTTPException(400, f"Unknown device_type {dev!r}; expected one of {DEVICES}")
+
+    act = (cmd_in.command or cmd_in.action or "").strip().lower()
+    if act not in ("on", "off", "auto"):
+        raise HTTPException(400, f"Invalid command {act!r}; expected ON, OFF, or AUTO")
+
+    rcode = room_code(rid)
+    dev_id = (cmd_in.device_id or f"{dev.upper()}_{rcode}").strip()
+
+    _expire_old_commands()
+    existing = db.one(
+        "SELECT * FROM commands WHERE room_id=? AND device=? AND action=? AND status='queued' ORDER BY id DESC LIMIT 1",
+        (rid, dev, act),
+    )
+    if existing:
+        return {
+            "ok": True,
+            "deduplicated": True,
+            "command_id": existing["id"],
+            "command": {
+                "room_id": rid,
+                "room_code": rcode,
+                "device_id": existing["device_id"] or dev_id,
+                "device_type": dev,
+                "command": act.upper(),
+            },
+            "status": "queued",
+            "detail": "identical command already queued",
+        }
+
+    status = "dry_run" if SETTINGS["dry_run"] else "queued"
+    detail = "dry run: nothing sent" if SETTINGS["dry_run"] else "waiting for the board to poll /command/next"
+    cid = _log_command(rid, dev, act, status, cmd_in.requested_by, None, detail, device_id=dev_id)
+    return {
+        "ok": True,
+        "deduplicated": False,
+        "command_id": cid,
+        "command": {
+            "room_id": rid,
+            "room_code": rcode,
+            "device_id": dev_id,
+            "device_type": dev,
+            "command": act.upper(),
+        },
+        "status": status,
+        "detail": detail,
+    }
+
+
+@app.post("/command/ack", dependencies=DEVICE)
+async def post_command_ack(request: Request):
+    """Confirmation from Packet Tracer SBC after executing a command."""
+    ack = CommandAckIn.model_validate(await _read_json_request(request))
+    c = db.one("SELECT * FROM commands WHERE id=?", (ack.command_id,))
+    if not c:
+        raise HTTPException(404, f"Command {ack.command_id} not found")
+    detail = ack.detail or c["detail"] or ""
+    db.ex(
+        "UPDATE commands SET ack_status=?, detail=? WHERE id=?",
+        (ack.status, detail, ack.command_id),
+    )
+    return {"ok": True, "command_id": ack.command_id, "ack_status": ack.status}
+
+
 @app.get("/command/next", dependencies=DEVICE)
-def command_next(room: int = Query(...)):
-    """Polling delivery: re-checks expiry, freshness, and motion before handing out a command."""
-    if room not in ROOMS:
+def command_next(room: int | str = Query(...)):
+    """Polling delivery: re-checks expiry, freshness, and motion (for auto-off recs) before handing out a command."""
+    rid = resolve_room_id(room)
+    if rid is None:
         raise HTTPException(400, f"Unknown room {room}")
     _last_seen["poll"] = datetime.now(timezone.utc)
     _expire_old_commands()
 
-    c = db.one("SELECT * FROM commands WHERE room_id=? AND status='queued' ORDER BY id LIMIT 1", (room,))
+    c = db.one("SELECT * FROM commands WHERE room_id=? AND status='queued' ORDER BY id LIMIT 1", (rid,))
     if not c:
         return {"command": None}
 
-    latest = _latest_reading(room)
+    latest = _latest_reading(rid)
     max_age = _max_reading_age()
     refuse_reason = None
-    if latest is None:
-        refuse_reason = "no reading on collection"
-    elif _reading_age_seconds(latest) > max_age:
-        refuse_reason = f"reading too old on collection (>{max_age}s)"
-    elif c["action"] == "off" and latest["motion"]:
-        refuse_reason = "motion detected on collection"
+    if c["recommendation_id"] is not None:
+        if latest is None:
+            refuse_reason = "no reading on collection"
+        elif _reading_age_seconds(latest) > max_age:
+            refuse_reason = f"reading too old on collection (>{max_age}s)"
+        elif c["action"] == "off" and latest["motion"]:
+            refuse_reason = "motion detected on collection"
 
     if refuse_reason:
         db.ex("UPDATE commands SET status='refused', detail=? WHERE id=?", (refuse_reason, c["id"]))
@@ -666,7 +820,17 @@ def command_next(room: int = Query(...)):
         return {"command": None}
 
     db.ex("UPDATE commands SET status='sent', detail='delivered by polling' WHERE id=?", (c["id"],))
-    return {"command": {"id": c["id"], "room_id": c["room_id"], "device": c["device"], "action": c["action"]}}
+    rcode = room_code(rid)
+    return {
+        "command": {"id": c["id"], "room_id": c["room_id"], "device": c["device"], "action": c["action"]},
+        "meta": {
+            "room_code": rcode,
+            "device_id": c["device_id"] or f"{c['device'].upper()}_{rcode}",
+            "device_type": c["device"],
+            "command": c["action"].upper(),
+            "timestamp": c["created_at"],
+        },
+    }
 
 
 @app.get("/commands")

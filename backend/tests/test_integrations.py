@@ -109,7 +109,7 @@ def test_person4_energy_package_and_optimizer():
     assert body["scenario"]["ac_temp_c"] == 26.0
 
     campus = c.get("/api/energy/campus")
-    assert campus.status_code == 200 and len(campus.json()["rooms"]) == 5
+    assert campus.status_code == 200 and len(campus.json()["rooms"]) == 6
 
     opt = c.get("/api/energy/optimize?day=Mon")
     assert opt.status_code == 200

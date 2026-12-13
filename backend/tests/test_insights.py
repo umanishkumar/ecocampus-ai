@@ -43,7 +43,7 @@ def test_insights_and_after_class_suggestion(monkeypatch):
     assert ins["weather"]["source"] in ("live", "unconfigured")
     assert ins["occupancy"]["occupied"] == 1
     assert ins["occupancy"]["empty"] == 1
-    assert ins["occupancy"]["no_data"] == 3
+    assert ins["occupancy"]["no_data"] == 4
     assert len(ins["timetable_today"]) > 0
     assert ins["rates"]["tariff_rs_per_kwh"] > 0 and "ac" in ins["rates"]["device_kw"]
 

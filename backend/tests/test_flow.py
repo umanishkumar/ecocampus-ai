@@ -79,7 +79,7 @@ def test_dry_run_sends_nothing():
 
 
 def test_other_endpoints_return_something():
-    assert len(c.get("/rooms").json()) == 5
+    assert len(c.get("/rooms").json()) == 6
     assert c.get("/forecast").status_code in (200, 503)
     assert c.get("/replay").json()["window"]
     assert c.post("/whatif", json={"target": "labs", "off_hour": 17}).json()["baseline"]["kwh"] > 0
